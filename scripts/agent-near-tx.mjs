@@ -72,6 +72,7 @@ console.log(`request ${reqId} published — waiting for approval in the wallet a
 // ── receive the response via raw WebSockets (SimplePool subs are silent) ──
 const seen = new Set()
 let done = false
+let pendingError = null
 const sockets = []
 
 function handleEvent(e) {
@@ -85,6 +86,20 @@ function handleEvent(e) {
     if (id !== reqId) return
     const result = Array.isArray(parsed) ? parsed[2] : parsed.result
     const error = Array.isArray(parsed) ? null : parsed.error
+    // Stale bunker instances may race the live one with denials — prefer a
+    // real result; only accept an error if no result-bearing response arrives.
+    if (error && !result) {
+      if (!pendingError) pendingError = error
+      console.log(`[note] got an error response, waiting 8s in case a result follows…`)
+      setTimeout(() => {
+        if (done) return
+        done = true
+        console.error(`DENIED/ERROR: ${pendingError}`)
+        for (const s of sockets) try { s.close() } catch { /* */ }
+        process.exit(3)
+      }, 8000)
+      return
+    }
     done = true
     if (error) {
       console.error(`DENIED/ERROR: ${error}`)
