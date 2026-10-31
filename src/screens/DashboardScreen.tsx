@@ -148,6 +148,8 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     if (!execPub) return;
     setBusy('register');
     try {
+      // Idempotent: clear any previous cloud-do session (duplicate id = contract panic)
+      try { await wallet.revokeSessionKey('cloud-do'); } catch { /* first time — ignore */ }
       const pub = 'ed25519:' + hexToB58(JSON.parse('[' + execPub + ']'));
       await wallet.registerExternalSessionKey('cloud-do', pub);
       localStorage.setItem('cloud_exec_registered', 'true');
