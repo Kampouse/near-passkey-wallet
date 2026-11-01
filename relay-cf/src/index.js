@@ -766,8 +766,20 @@ export default {
     // Returns the SuccessValue (MPC signature) decoded from the transaction result.
     if (url.pathname === '/relay' && request.method === 'POST') {
       try {
-        const { args_base64, receiver_id, method_name, wallet_account_id } = await request.json();
+        const bodyRaw = await request.text();
+        const { args_base64, receiver_id, method_name, wallet_account_id } = JSON.parse(bodyRaw);
         if (!args_base64) return jsonRes({ error: 'Missing args_base64' }, 400);
+
+        // Single-flight: identical submissions collapse into the first result
+        // (double-delivery / multi-boot races → no nonce collisions).
+        const flightKey = (method_name || '') + ':' + (wallet_account_id || '') + ':' + args_base64;
+        const __g = globalThis;
+        __g.__flights = __g.__flights || new Map();
+        const priorFlight = __g.__flights.get(flightKey);
+        if (priorFlight && Date.now() - priorFlight.t < 15000) {
+          return await priorFlight.p.catch(err => jsonRes({ error: String(err.message || err) }, 500));
+        }
+        const p = (async () => {
 
         const argsBytes = b64decode(args_base64);
         const { seed, pubKey, accountId } = await getIdentity(env);
@@ -813,6 +825,9 @@ export default {
           status: Object.keys(result.status || {})[0] || 'unknown',
           return_value: returnValue,
         });
+        })();
+        __g.__flights.set(flightKey, { t: Date.now(), p });
+        return await p;
       } catch (err) {
         return jsonRes({ error: err.message }, 500);
       }
