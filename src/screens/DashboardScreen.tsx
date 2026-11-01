@@ -198,6 +198,26 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     /* eslint-disable-line */
   }, [bunkerRunning, execPub, registered, busy]);
 
+  // ── Pair a new agent: one-time code, signed by this device's session key ──
+  const [pairLabel, setPairLabel] = useState('');
+  const [pairCode, setPairCode] = useState<string | null>(null);
+  const [pairErr, setPairErr] = useState<string | null>(null);
+  const mintPairCode = async () => {
+    setPairErr(null); setPairCode(null);
+    const label = pairLabel.trim().slice(0, 40) || 'paired-agent';
+    try {
+      const auth = wallet.cloudSignResolve?.(`pair-start:${label}:${Date.now()}`);
+      if (!auth) throw new Error('bunker not started — start it to sign the pairing request');
+      const r = await fetch(DO_BASE + '/pair-start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label, ts: Date.now(), ...auth }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j?.ok) throw new Error(j?.error ?? `pair-start ${r.status}`);
+      setPairCode(j.code);
+    } catch (e: any) { setPairErr(e.message); }
+  };
+
   const resolve = async (p: any, approve: boolean) => {
     setBusy(p.id);
     try {
@@ -271,6 +291,30 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           </div>
         </div>
       ))}
+
+      {/* ── Pair a new agent ── */}
+      <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(148,163,184,0.25)' }}>
+        <div style={{ color: '#9ca3af', marginBottom: 6 }}>🤝 Pair a new agent</div>
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            value={pairLabel}
+            onChange={(e) => setPairLabel(e.target.value)}
+            placeholder="agent label (e.g. trading-bot)"
+            style={{ flex: 1, fontSize: 11, padding: '8px 10px', background: '#1f1f1f', border: '1px solid #333', borderRadius: 8, color: '#fff', outline: 'none', minHeight: 40 }}
+          />
+          <Button variant="secondary" style={{ whiteSpace: 'nowrap' }} onClick={mintPairCode}>Mint code</Button>
+        </div>
+        {pairErr && <div style={{ color: '#f87171', marginTop: 6 }}>{pairErr}</div>}
+        {pairCode && (
+          <div style={{ marginTop: 8, padding: 10, border: '1px solid #4ade80', borderRadius: 8, background: 'rgba(74,222,128,0.08)' }}>
+            <div style={{ color: '#4ade80', fontFamily: 'monospace', fontSize: 14, letterSpacing: 2 }}>{pairCode}</div>
+            <div style={{ color: '#9ca3af', marginTop: 4 }}>one-time · expires in 10 min. On the agent:</div>
+            <div style={{ fontFamily: 'monospace', color: '#e5e7eb', marginTop: 4, wordBreak: 'break-all' }}>
+              bunker-cli pair &lt;listener-npub&gt; {pairCode}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
