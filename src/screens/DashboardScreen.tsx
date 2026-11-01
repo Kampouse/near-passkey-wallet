@@ -209,8 +209,13 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       const claimRes = await (await fetch(DO_BASE + '/resolve-claim', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pend_id: p.id, approve, pub_hex: claimAuth.pub_hex, sig_hex: claimAuth.sig_hex }),
-      })).json();
-      if (!claimRes.ok) return; // another channel already handled it
+      }));
+      if (!claimRes.ok) {
+        const why = await claimRes.text().catch(() => claimRes.statusText);
+        throw new Error(claimRes.status === 403
+          ? `this device's session key doesn't match the cloud bunker (${why}) — Stop→Start the bunker on the wallet's device to re-sync`
+          : `claim rejected: ${why}`);
+      }
       let txHash: string | undefined;
       let err: string | undefined;
       let sv: string | undefined;
