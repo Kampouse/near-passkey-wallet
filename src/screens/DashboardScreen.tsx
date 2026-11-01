@@ -132,12 +132,14 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   // hide the register button while the registration tx had silently failed.
   const [registered, setRegistered] = useState<boolean | null>(null);
 
+  // wallet here is the CONTEXT — the account id lives at wallet.wallet.nearAccountId
+  const nearAccountId: string | undefined = wallet.wallet?.nearAccountId ?? wallet.nearAccountId;
   const verifyRegistered = async () => {
-    if (!execPub || !wallet.nearAccountId) return;
+    if (!execPub || !nearAccountId) return;
     try {
       const r = await fetch('https://rpc.testnet.near.org', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 'x', method: 'query', params: { request_type: 'call_function', account_id: wallet.nearAccountId, method_name: 'w_session_key', args_base64: btoa('{"session_key_id":"cloud-do"}'), finality: 'final' } }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'x', method: 'query', params: { request_type: 'call_function', account_id: nearAccountId, method_name: 'w_session_key', args_base64: btoa('{"session_key_id":"cloud-do"}'), finality: 'final' } }),
       });
       const j = await r.json();
       const res = j?.result?.result ? JSON.parse(new TextDecoder().decode(new Uint8Array(j.result.result))) : null;
@@ -145,7 +147,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     } catch { setRegistered(false); }
   };
 
-  useEffect(() => { verifyRegistered(); /* eslint-disable-line */ }, [execPub, wallet.nearAccountId, bunkerRunning]);
+  useEffect(() => { verifyRegistered(); /* eslint-disable-line */ }, [execPub, nearAccountId, bunkerRunning]);
 
   useEffect(() => {
     const saved = localStorage.getItem('cloud_gas_address');
