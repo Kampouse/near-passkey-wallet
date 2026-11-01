@@ -1204,7 +1204,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         ? '✓ bunker key derived from passkey — same npub on every device'
         : 'PRF not supported by this passkey — falling back to random key');
 
-      const { secretKey, pubkey } = await getOrCreateSessionKeypairAsync(prfSeed ?? undefined);
+      if (!prfSeed) {
+        throw new Error('passkey PRF unavailable on this device — refusing to derive a random key (it would replace the cloud bunker identity). Use the wallet\'s home device, or enable passkey sync for this credential.');
+      }
+      const { secretKey, pubkey } = await getOrCreateSessionKeypairAsync(prfSeed);
 
       const newBunker = new Nip46Bunker({
         relays: bunkerRelays,
