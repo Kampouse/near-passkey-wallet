@@ -9,7 +9,7 @@ import * as nip44 from 'nostr-tools/nip44'
 // @ts-ignore
 import { ed25519, getPublicKey } from '@noble/curves/ed25519.js'
 // @ts-ignore
-import { sha256 } from '@noble/hashes/sha256'
+import { sha256 } from '@noble/hashes/sha2'
 // @ts-ignore
 import { finalizeEvent } from 'nostr-tools/pure'
 // @ts-ignore
