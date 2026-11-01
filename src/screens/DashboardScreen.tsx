@@ -210,14 +210,15 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     try {
       // Prefer the live bunker signer; fall back to the stored session key —
       // minting a code only needs a SIGNATURE, not a running bunker.
-      let auth = wallet.cloudSignResolve?.(`pair-start:${label}:${Date.now()}`);
+      let auth: { pub_hex: string; sig_hex: string } | null | undefined = null;
+      const ts = Date.now(); // ONE timestamp: sig and body must carry the same one
+      auth = wallet.cloudSignResolve?.(`pair-start:${label}:${ts}`);
       if (!auth) {
         const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
         if (stored?.secretKey) {
           const sk = new Uint8Array(stored.secretKey);
           if (sk.length !== 32) throw new Error('stored session key is corrupt — Start the bunker once to re-derive it');
           const pub = ed25519.getPublicKey(sk);
-          const ts = Date.now();
           const sig = ed25519.sign(new TextEncoder().encode(`pair-start:${label}:${ts}`), sk);
           auth = { pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''), sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('') };
         }
@@ -225,7 +226,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       if (!auth) throw new Error('no session key on this device — Start the bunker once (FaceID) to derive it, then mint');
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, ts: Date.now(), ...auth }),
+        body: JSON.stringify({ label, ts, ...auth }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j?.ok) throw new Error(j?.error ?? `pair-start ${r.status}`);
