@@ -725,6 +725,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       addLog('Signing NEAR transaction with session key...');
 
       // Build borsh-serialized message for contract hash verification
+      // (deployed contract: created_at borsh = u64 nanos; session digest =
+      // sha256("NEAR_WALLET_CONTRACT/V1" || borsh(msg)))
       const borshBytes = borshRequestMessageWithSessionActions({
         chain_id: CHAIN_ID,
         signer_id: accountId,
@@ -738,14 +740,18 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             function_name: a.function_name || '',
             args: a.args || '',
             deposit: a.deposit || a.amount || '0',
-            min_gas: a.min_gas || '30000000000000',
+            min_gas: a.min_gas || '0',
             gas_weight: a.gas_weight || '0',
           })),
         }],
       });
 
-      // SHA256(borsh(msg)) → sign with session key
-      const msgHash = await crypto.subtle.digest('SHA-256', borshBytes as any);
+      // SHA256(WALLET_DOMAIN || borsh(msg)) → sign with session key
+      const domainBytes = new TextEncoder().encode('NEAR_WALLET_CONTRACT/V1');
+      const digestInput = new Uint8Array(domainBytes.length + borshBytes.length);
+      digestInput.set(domainBytes, 0);
+      digestInput.set(borshBytes, domainBytes.length);
+      const msgHash = await crypto.subtle.digest('SHA-256', digestInput as any);
       const sigBuf = await crypto.subtle.sign('Ed25519', storedKey.privateKey, new Uint8Array(msgHash) as any);
       const signature = base58Encode(new Uint8Array(sigBuf));
 
@@ -760,11 +766,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const result = await submitViaRelay(JSON.stringify(relayArgs), accountId, 'w_execute_session');
 
       if (result.status === 'Failure') {
-        throw new Error(`Transaction failed: ${JSON.stringify(result).slice(0, 200)}`);
+        addLog(`session-key rung failed (${JSON.stringify(result).slice(0, 120)}) — falling back to passkey`);
+      } else {
+        addLog(`Transaction submitted: ${result.tx_hash}`);
+        return { tx_hash: result.tx_hash };
       }
-
-      addLog(`Transaction submitted: ${result.tx_hash}`);
-      return { tx_hash: result.tx_hash };
     }
 
     // Fallback: passkey + relay

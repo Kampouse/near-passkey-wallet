@@ -108,7 +108,7 @@ export function borshRequestMessageWithSessionActions(msg: {
         thenParts.push(borshU32(argsBytes.length));
         thenParts.push(argsBytes);
         thenParts.push(borshU128(BigInt(act.deposit || '0')));
-        thenParts.push(borshU64(BigInt(act.min_gas || '30000000000000')));
+        thenParts.push(borshU64(BigInt(act.min_gas || '0')));
         thenParts.push(borshU64(BigInt(act.gas_weight || '0')));
       } else if (act.action === 'transfer') {
         // PromiseAction::Transfer = discriminant 3
@@ -122,7 +122,7 @@ export function borshRequestMessageWithSessionActions(msg: {
     borshString(msg.chain_id),
     borshString(msg.signer_id),
     borshU32(msg.nonce),
-    borshU32(msg.created_at),
+    borshU64(BigInt(msg.created_at) * 1_000_000n), // upstream: created_at borsh = u64 nanos
     borshU32(msg.timeout),
     borshU32(0), // 0 ops
     // PromiseDAG.after: empty vec
