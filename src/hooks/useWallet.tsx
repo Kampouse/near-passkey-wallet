@@ -725,8 +725,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       addLog('Signing NEAR transaction with session key...');
 
       // Build borsh-serialized message for contract hash verification
-      // (deployed contract: created_at borsh = u64 nanos; session digest =
-      // sha256("NEAR_WALLET_CONTRACT/V1" || borsh(msg)))
+      // (mock-proven against the deployed wasm: digest = plain
+      // sha256(borsh(msg)), created_at = u32 seconds — no domain prefix)
       const borshBytes = borshRequestMessageWithSessionActions({
         chain_id: CHAIN_ID,
         signer_id: accountId,
@@ -746,12 +746,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         }],
       });
 
-      // SHA256(WALLET_DOMAIN || borsh(msg)) → sign with session key
-      const domainBytes = new TextEncoder().encode('NEAR_WALLET_CONTRACT/V1');
-      const digestInput = new Uint8Array(domainBytes.length + borshBytes.length);
-      digestInput.set(domainBytes, 0);
-      digestInput.set(borshBytes, domainBytes.length);
-      const msgHash = await crypto.subtle.digest('SHA-256', digestInput as any);
+      // SHA256(borsh(msg)) → sign with session key
+      const msgHash = await crypto.subtle.digest('SHA-256', borshBytes as any);
       const sigBuf = await crypto.subtle.sign('Ed25519', storedKey.privateKey, new Uint8Array(msgHash) as any);
       const signature = base58Encode(new Uint8Array(sigBuf));
 

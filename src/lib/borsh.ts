@@ -122,7 +122,7 @@ export function borshRequestMessageWithSessionActions(msg: {
     borshString(msg.chain_id),
     borshString(msg.signer_id),
     borshU32(msg.nonce),
-    borshU64(BigInt(msg.created_at) * 1_000_000n), // upstream: created_at borsh = u64 nanos
+    borshU32(msg.created_at), // contract: TimestampSeconds<u32> (mock-proven)
     borshU32(msg.timeout),
     borshU32(0), // 0 ops
     // PromiseDAG.after: empty vec

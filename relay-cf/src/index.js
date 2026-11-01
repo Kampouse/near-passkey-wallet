@@ -529,15 +529,18 @@ export default {
     // Deploys latest WASM to an existing wallet account (no re-init)
     if (url.pathname === '/upgrade-wallet' && request.method === 'POST') {
       try {
-        const { account_id } = await request.json();
+        const { account_id, wasm_url } = await request.json();
         if (!account_id) {
           return jsonRes({ error: 'Missing account_id' }, 400);
         }
 
         const { seed, pubKey } = await getIdentity(env);
 
-        // Get WASM from CDN (latest deploy)
-        const wasmRes = await fetch('https://near-passkey-wallet.pages.dev/wallet-p256.wasm');
+        // Get WASM (wasm_url override for state-compatible hotfix builds)
+        const wasmUrl = (typeof wasm_url === 'string' && wasm_url.startsWith('https://'))
+          ? wasm_url
+          : 'https://near-passkey-wallet.pages.dev/wallet-p256.wasm';
+        const wasmRes = await fetch(wasmUrl);
         if (!wasmRes.ok) throw new Error(`Failed to fetch WASM: ${wasmRes.status}`);
         const wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
 
