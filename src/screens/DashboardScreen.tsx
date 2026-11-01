@@ -4,7 +4,11 @@ import { Button, Card, Input, LogPanel, Modal, Toast, ToastMessage } from '../co
 import { MPC_CONTRACT, formatEthBalance } from '../lib';
 import { Scanner } from '@yudiel/react-qr-scanner';
 // @ts-ignore
-import { ed25519 } from '@noble/curves/ed25519.js';
+import { schnorr } from '@noble/curves/secp256k1.js';
+// @ts-ignore
+import { sha256 as sha256Hash } from '@noble/hashes/sha2.js';
+// @ts-ignore
+import { getPublicKey as nostrPubkey } from 'nostr-tools/pure';
 import {
   Wallet,
   Send,
@@ -214,16 +218,30 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       const ts = Date.now(); // ONE timestamp: sig and body must carry the same one
       auth = wallet.cloudSignResolve?.(`pair-start:${label}:${ts}`);
       if (!auth) {
+        // Fallback: the stored session key — but ONLY if it derives the same
+        // pubkey the bunker registered (a stale/corrupt entry would mint codes
+        // the DO rightly rejects).
         const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
-        if (stored?.secretKey) {
-          const sk = new Uint8Array(stored.secretKey);
-          if (sk.length !== 32) throw new Error('stored session key is corrupt — Start the bunker once to re-derive it');
-          const pub = ed25519.getPublicKey(sk);
-          const sig = ed25519.sign(new TextEncoder().encode(`pair-start:${label}:${ts}`), sk);
-          auth = { pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''), sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('') };
+        const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
+        const expectedPub = await (async () => {
+          try {
+            const st = await (await fetch(DO_BASE + '/status')).json();
+            const nip19mod: any = await import('nostr-tools/nip19');
+            const dec = nip19mod.nip19 ? nip19mod.nip19.decode(st.npub) : nip19mod.decode(st.npub);
+            return dec.data as string;
+          } catch { return null; }
+        })();
+        if (sk && sk.length === 32 && expectedPub) {
+          const pubHex = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
+          if (pubHex === expectedPub) {
+            const sig = schnorr.sign(sha256Hash(new TextEncoder().encode(`pair-start:${label}:${ts}`)), sk);
+            auth = { pub_hex: pubHex, sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('') };
+          } else {
+            throw new Error('stored session key doesn\u2019t match the bunker\u2019s registered key — Start the bunker once (FaceID) to re-derive it, then Mint');
+          }
         }
       }
-      if (!auth) throw new Error('no session key on this device — Start the bunker once (FaceID) to derive it, then mint');
+      if (!auth) throw new Error('no usable session key on this device — Start the bunker once (FaceID), then Mint');
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, ts, ...auth }),
