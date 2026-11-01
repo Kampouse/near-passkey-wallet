@@ -197,22 +197,34 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const resolve = async (p: any, approve: boolean) => {
     setBusy(p.id);
     try {
+      // ATOMIC claim first: first channel to claim executes; the other gets
+      // 'already resolved'. Kills the webapp-vs-Telegram double-execution race.
+      const claimMsg = `claim:${p.id}:${approve}`;
+      const claimAuth = wallet.cloudSignResolve?.(claimMsg);
+      if (!claimAuth) throw new Error('bunker not started — cannot sign claim');
+      const claimRes = await (await fetch(DO_BASE + '/resolve-claim', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pend_id: p.id, approve, pub_hex: claimAuth.pub_hex, sig_hex: claimAuth.sig_hex }),
+      })).json();
+      if (!claimRes.ok) return; // another channel already handled it
       let txHash: string | undefined;
       let err: string | undefined;
+      let sv: string | undefined;
       if (approve) {
         try {
           const out = await wallet.cloudExecuteNear(p.actions);
           txHash = out?.tx_hash;
+          sv = out?.success_value;
         } catch (e: any) {
           err = `execution failed: ${e.message}`;
         }
       }
-      const msg = `resolve:${p.id}:${approve}:${txHash ?? ''}:${err ?? (approve ? '' : 'denied by human')}`;
-      const auth = wallet.cloudSignResolve?.(msg);
-      if (!auth) throw new Error('bunker not started — cannot sign resolve');
-      await fetch(DO_BASE + '/resolve', {
+      const completeMsg = `complete:${p.id}:${txHash ?? ''}:${err ?? ''}`;
+      const completeAuth = wallet.cloudSignResolve?.(completeMsg);
+      if (!completeAuth) return;
+      await fetch(DO_BASE + '/resolve-complete', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pend_id: p.id, approve, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human'), pub_hex: auth.pub_hex, sig_hex: auth.sig_hex }),
+        body: JSON.stringify({ pend_id: p.id, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human'), success_value: sv, pub_hex: completeAuth.pub_hex, sig_hex: completeAuth.sig_hex }),
       });
     } finally { setBusy(null); }
   };
