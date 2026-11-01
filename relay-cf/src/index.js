@@ -153,7 +153,7 @@ async function rpc(url, method, params) {
 }
 
 // ─── Sign and broadcast a function call ──────────────────────
-async function signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, methodName, argsBytes, gas = DEFAULT_GAS, deposit = DEFAULT_DEPOSIT) {
+async function signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, methodName, argsBytes, gas = DEFAULT_GAS, deposit = DEFAULT_DEPOSIT, _retry = 0) {
   const [accessKey, block] = await Promise.all([
     rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${base58Encode(pubKey)}` }),
     rpc(rpcUrl, 'block', { finality: 'final' }),
@@ -167,7 +167,17 @@ async function signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, met
   const sig = await sign(hash, seed);
   const signedBytes = cat(txBytes, new Uint8Array([0]), sig);
 
-  return rpc(rpcUrl, 'broadcast_tx_commit', [b64encode(signedBytes)]);
+  try {
+    return await rpc(rpcUrl, 'broadcast_tx_commit', [b64encode(signedBytes)]);
+  } catch (e) {
+    // Stale nonce (concurrent submitters): refetch and retry once or twice.
+    const s = String(e.message || e);
+    if (_retry < 2 && (s.includes('InvalidNonce') || s.includes('INVALID_TRANSACTION'))) {
+      await new Promise(r => setTimeout(r, 400 * (_retry + 1)));
+      return signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, methodName, argsBytes, gas, deposit, _retry + 1);
+    }
+    throw e;
+  }
 }
 
 // ─── Sign pre-built raw tx bytes and broadcast ───────────
