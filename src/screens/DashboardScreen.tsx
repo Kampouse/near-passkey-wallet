@@ -163,7 +163,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         const j = await r.json();
         // Only show the queue to the wallet whose bunker session this is:
         // a different logged-in account must not see (or touch) these pends.
-        const mine = j?.exec_pub_hex && execPub && JSON.parse(execPub).join(',') === j.exec_pub_hex;
+        const mine = !!j?.exec_pub_hex && execPub === j.exec_pub_hex;
         if (!stop) setPending(mine ? (j.pends ?? []) : []);
       } catch { /* offline ok */ }
     };
