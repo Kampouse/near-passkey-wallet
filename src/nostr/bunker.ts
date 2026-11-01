@@ -7,9 +7,12 @@
 // @ts-ignore - nostr-tools subpath imports work at runtime
 import * as nip44 from 'nostr-tools/nip44'
 // @ts-ignore
-import { ed25519 } from '@noble/curves/ed25519.js'
+import { schnorr } from '@noble/curves/secp256k1.js'
+const schnorrSign = schnorr.sign
+const sha256Bytes = (b: Uint8Array) => sha256Hash(b)
+import { sha256 as sha256Hash } from '@noble/hashes/sha2.js'
 // @ts-ignore
-import { finalizeEvent } from 'nostr-tools/pure'
+import { finalizeEvent, getPublicKey as nostrPubkey } from 'nostr-tools/pure'
 // @ts-ignore
 import { SimplePool } from 'nostr-tools/pool'
 import { KIND_BUNKER, DEFAULT_RELAYS, AUTO_APPROVE_METHODS, type BunkerOptions, type Nip46Event, type PendingRequest, type HexPubkey, type SecretKey, type NearTxRequest, describeNearTxRequest, isZeroValueRequest } from './types'
@@ -158,8 +161,11 @@ export class Nip46Bunker {
   /// (PRF-derived) — used to authorize /resolve calls to the cloud DO.
   signResolveMessage(msg: string): { pub_hex: string; sig_hex: string } | null {
     if (!this.sessionSecretKey) return null;
-    const pub = ed25519.getPublicKey(this.sessionSecretKey);
-    const sig = ed25519.sign(new TextEncoder().encode(msg), this.sessionSecretKey);
+    // Resolve/pair sigs are BIP-340 SCHNORR with the NOSTR listener pubkey —
+    // the exact key the DO holds in its listeners map. (ed25519-of-the-same-seed
+    // is a different pubkey entirely and could never verify DO-side.)
+    const pub = nostrPubkey(this.sessionSecretKey as unknown as Uint8Array);
+    const sig = schnorrSign(sha256Bytes(new TextEncoder().encode(msg)), this.sessionSecretKey as unknown as Uint8Array);
     return {
       pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
       sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
