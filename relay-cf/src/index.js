@@ -170,8 +170,27 @@ async function signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, met
   try {
     return await rpc(rpcUrl, 'broadcast_tx_commit', [b64encode(signedBytes)]);
   } catch (e) {
-    // Stale nonce (concurrent submitters): refetch and retry once or twice.
+    // InvalidNonce: the error carries the TRUE key nonce — rebuild with it.
     const s = String(e.message || e);
+    const m = s.match(/"ak_nonce":(\d+)/);
+    if (_retry < 3 && m) {
+      const trueNonce = BigInt(m[1]);
+      const block = await rpc(rpcUrl, 'block', { finality: 'final' });
+      const blockHash = base58Decode(block.header.hash);
+      const txBytes2 = buildTx(accountId, pubKey, trueNonce + 1n, blockHash, receiverId, methodName, argsBytes, gas, deposit);
+      const hash2 = new Uint8Array(await crypto.subtle.digest('SHA-256', txBytes2));
+      const sig2 = await sign(hash2, seed);
+      const signed2 = cat(txBytes2, new Uint8Array([0]), sig2);
+      try {
+        return await rpc(rpcUrl, 'broadcast_tx_commit', [b64encode(signed2)]);
+      } catch (e2) {
+        if (_retry < 2) {
+          await new Promise(r => setTimeout(r, 300));
+          return signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, methodName, argsBytes, gas, deposit, _retry + 1);
+        }
+        throw e2;
+      }
+    }
     if (_retry < 2 && (s.includes('InvalidNonce') || s.includes('INVALID_TRANSACTION'))) {
       await new Promise(r => setTimeout(r, 400 * (_retry + 1)));
       return signAndBroadcast(rpcUrl, accountId, seed, pubKey, receiverId, methodName, argsBytes, gas, deposit, _retry + 1);
