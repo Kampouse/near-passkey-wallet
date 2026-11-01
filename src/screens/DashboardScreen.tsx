@@ -161,13 +161,17 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       try {
         const r = await fetch(DO_BASE + '/pending');
         const j = await r.json();
-        if (!stop) setPending(Array.isArray(j) ? j : []);
+        // Only show the queue to the wallet whose bunker session this is:
+        // a different logged-in account must not see (or touch) these pends.
+        const mine = j?.exec_pub_hex && execPub && JSON.parse(execPub).join(',') === j.exec_pub_hex;
+        if (!stop) setPending(mine ? (j.pends ?? []) : []);
       } catch { /* offline ok */ }
     };
     poll();
     const t = setInterval(poll, 5000);
     return () => { stop = true; clearInterval(t); };
-  }, [bunkerRunning]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bunkerRunning, execPub]);
 
   const registerCloudKey = async () => {
     if (!execPub) return;
