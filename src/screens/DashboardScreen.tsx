@@ -228,10 +228,22 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       const npubEncode = (hex: string) => (nip19mod.nip19 ?? nip19mod).npubEncode(hex);
       const mine = roster.listeners?.find((l: any) => l.npub === (devicePub ? npubEncode(devicePub) : null));
       setRosterInfo({ listeners: roster.listeners ?? [], mine: mine?.npub ?? null });
-      if (!mine || !sk) {
-        throw new Error('this device\u2019s key isn\u2019t in the bunker\u2019s listener list — Start the bunker once (FaceID) to register it, then Mint');
+      let secret: string | null = mine && sk ? Array.from(sk).join(',') : null;
+      if (!secret) {
+        // Device not registered yet: derive from the passkey ONCE (FaceID),
+        // which syncs this device's npub into the roster — then mint directly.
+        setPairErr('adding this npub — approve the FaceID prompt…');
+        await wallet.startBunker?.();
+        const fresh = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+        const fsk = fresh?.secretKey ? new Uint8Array(fresh.secretKey) : null;
+        if (!fsk || fsk.length !== 32) throw new Error('passkey derivation was cancelled — tap Mint again to retry');
+        const freshRoster = await (await fetch(DO_BASE + '/listeners')).json();
+        const freshPub = Array.from<number>(nostrPubkey(fsk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
+        const freshMine = freshRoster.listeners?.find((l: any) => l.npub === npubEncode(freshPub));
+        if (!freshMine) throw new Error('this npub still isn\u2019t registered — sync didn\u2019t complete; tap Mint again');
+        setRosterInfo({ listeners: freshRoster.listeners, mine: freshMine.npub });
+        secret = Array.from(fsk).join(',');
       }
-      const secret = Array.from(sk).join(',');
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, ts, secret }),
