@@ -214,37 +214,30 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     try {
       // Prefer the live bunker signer; fall back to the stored session key —
       // minting a code only needs a SIGNATURE, not a running bunker.
-      let auth: { pub_hex: string; sig_hex: string } | null | undefined = null;
-      const ts = Date.now(); // ONE timestamp: sig and body must carry the same one
-      auth = wallet.cloudSignResolve?.(`pair-start:${label}:${ts}`);
-      if (!auth) {
-        // Fallback: the stored session key — but ONLY if it derives the same
-        // pubkey the bunker registered (a stale/corrupt entry would mint codes
-        // the DO rightly rejects).
-        const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
-        const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
-        const expectedPub = await (async () => {
-          try {
-            const st = await (await fetch(DO_BASE + '/status')).json();
-            const nip19mod: any = await import('nostr-tools/nip19');
-            const dec = nip19mod.nip19 ? nip19mod.nip19.decode(st.npub) : nip19mod.decode(st.npub);
-            return dec.data as string;
-          } catch { return null; }
-        })();
-        if (sk && sk.length === 32 && expectedPub) {
-          const pubHex = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
-          if (pubHex === expectedPub) {
-            const sig = schnorr.sign(sha256Hash(new TextEncoder().encode(`pair-start:${label}:${ts}`)), sk);
-            auth = { pub_hex: pubHex, sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('') };
-          } else {
-            throw new Error('stored session key doesn\u2019t match the bunker\u2019s registered key — Start the bunker once (FaceID) to re-derive it, then Mint');
-          }
-        }
+      // INVERSE trust: the DO mints for anyone proving a REGISTERED listener
+      // secret (same trust as /sync) or the owner token. Owner never 403s.
+      const ts = Date.now();
+      let secret: string | null = null;
+      const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+      const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
+      const expectedPub = await (async () => {
+        try {
+          const st = await (await fetch(DO_BASE + '/status')).json();
+          const nip19mod: any = await import('nostr-tools/nip19');
+          const dec = nip19mod.nip19 ? nip19mod.nip19.decode(st.npub) : nip19mod.decode(st.npub);
+          return dec.data as string;
+        } catch { return null; }
+      })();
+      if (sk && sk.length === 32 && expectedPub) {
+        const pubHex = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
+        if (pubHex === expectedPub) secret = Array.from(sk).join(',');
       }
-      if (!auth) throw new Error('no usable session key on this device — Start the bunker once (FaceID), then Mint');
+      if (!secret) {
+        throw new Error('this device\u2019s session key doesn\u2019t match the bunker — Start the bunker once (FaceID) to re-derive it, then Mint');
+      }
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, ts, ...auth }),
+        body: JSON.stringify({ label, ts, secret }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j?.ok) throw new Error(j?.error ?? `pair-start ${r.status}`);
