@@ -209,6 +209,31 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairErr, setPairErr] = useState<string | null>(null);
   const [rosterInfo, setRosterInfo] = useState<{ listeners: { npub: string; canonical: boolean }[]; mine: string | null } | null>(null);
+  const [tgStatus, setTgStatus] = useState<{ connected: boolean; bot_username: string | null; chat_bound: boolean } | null>(null);
+  const [tgToken, setTgToken] = useState('');
+  const [tgMsg, setTgMsg] = useState<string | null>(null);
+  useEffect(() => { fetch(DO_BASE + '/tg-status').then(r => r.json()).then(setTgStatus).catch(() => {}); }, []);
+  const connectTg = async () => {
+    setTgMsg(null);
+    const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+    const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
+    if (!sk || sk.length !== 32) { setTgMsg('no session key — Mint an agent code first (that registers this device)'); return; }
+    const token = tgToken.trim();
+    if (!token) { setTgMsg('paste the bot token from @BotFather first'); return; }
+    setTgMsg('connecting your bot…');
+    const r = await fetch(DO_BASE + '/tg-connect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, secret: Array.from(sk).join(',') }) });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok || !j.ok) { setTgMsg(`connect failed: ${j.error ?? r.status}`); return; }
+    setTgMsg(`bot @${j.bot_username} connected — now tap START on it once so it can DM you`);
+    window.open(j.start_url, '_blank');
+    // poll until the user taps /start
+    const iv = setInterval(async () => {
+      const st = await (await fetch(DO_BASE + '/tg-status')).json();
+      setTgStatus(st);
+      if (st.chat_bound) { clearInterval(iv); setTgMsg(`✅ approvals will arrive in your Telegram via @${st.bot_username}`); }
+    }, 3000);
+    setTimeout(() => clearInterval(iv), 120000);
+  };
   const mintPairCode = async () => {
     setPairErr(null); setPairCode(null);
     const label = pairLabel.trim().slice(0, 40) || 'paired-agent';
@@ -368,6 +393,41 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
             </div>
           </div>
         )}
+      </div>
+
+      {/* ── Connect Telegram (BYO bot) ── */}
+      <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(148,163,184,0.25)' }}>
+        <div style={{ color: '#9ca3af', marginBottom: 6 }}>📨 Telegram approvals — your own bot</div>
+        {tgStatus?.connected ? (
+          <div style={{ marginBottom: 6 }}>
+            <div style={{ color: tgStatus.chat_bound ? '#4ade80' : '#fbbf24', fontSize: 11 }}>
+              {tgStatus.chat_bound
+                ? `✅ live via @${tgStatus.bot_username} — approvals land in your chat`
+                : `@${tgStatus.bot_username} connected — open it and tap START to bind your chat`}
+            </div>
+            <Button variant="secondary" style={{ marginTop: 6 }} onClick={async () => {
+              const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+              const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
+              if (!sk) { setTgMsg('no session key'); return; }
+              await fetch(DO_BASE + '/tg-disconnect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: Array.from(sk).join(',') }) });
+              setTgStatus({ connected: false, bot_username: null, chat_bound: false });
+              setTgMsg('disconnected — revoke the token in @BotFather to kill our access for good');
+            }}>Disconnect</Button>
+          </div>
+        ) : (
+          <>
+            <div style={{ color: '#6b7280', fontSize: 10, marginBottom: 6 }}>
+              1. message @BotFather → /newbot → copy the token<br />
+              2. paste it here. The token lets the app send YOUR approvals as YOUR bot — revoke anytime in @BotFather.
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <input value={tgToken} onChange={(e) => setTgToken(e.target.value)} placeholder="123456789:AAF…token"
+                style={{ flex: 1, fontSize: 11, padding: '8px 10px', background: '#1f1f1f', border: '1px solid #333', borderRadius: 8, color: '#fff', outline: 'none', minHeight: 40, fontFamily: 'monospace' }} />
+              <Button variant="secondary" style={{ whiteSpace: 'nowrap' }} onClick={connectTg}>Connect</Button>
+            </div>
+          </>
+        )}
+        {tgMsg && <div style={{ color: '#9ca3af', marginTop: 6, fontSize: 11 }}>{tgMsg}</div>}
       </div>
     </div>
   );
