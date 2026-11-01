@@ -7,6 +7,10 @@
 // @ts-ignore - nostr-tools subpath imports work at runtime
 import * as nip44 from 'nostr-tools/nip44'
 // @ts-ignore
+import { ed25519, getPublicKey } from '@noble/curves/ed25519.js'
+// @ts-ignore
+import { sha256 } from '@noble/hashes/sha256'
+// @ts-ignore
 import { finalizeEvent } from 'nostr-tools/pure'
 // @ts-ignore
 import { SimplePool } from 'nostr-tools/pool'
@@ -156,10 +160,6 @@ export class Nip46Bunker {
   /// (PRF-derived) — used to authorize /resolve calls to the cloud DO.
   signResolveMessage(msg: string): { pub_hex: string; sig_hex: string } | null {
     if (!this.sessionSecretKey) return null;
-    // @ts-ignore - nostr-tools subpath imports work at runtime
-    const { ed25519, getPublicKey } = require('@noble/curves/ed25519.js');
-    // @ts-ignore
-    const { sha256 } = require('@noble/hashes/sha256');
     const pub = getPublicKey(this.sessionSecretKey);
     const sig = ed25519.sign(sha256(new TextEncoder().encode(msg)), this.sessionSecretKey);
     return {
