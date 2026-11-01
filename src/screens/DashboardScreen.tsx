@@ -237,12 +237,20 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         const fresh = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
         const fsk = fresh?.secretKey ? new Uint8Array(fresh.secretKey) : null;
         if (!fsk || fsk.length !== 32) throw new Error('passkey derivation was cancelled — tap Mint again to retry');
+        // Sync DIRECTLY here — never depend on the hook's background sync.
+        const fsecret = Array.from(fsk).join(',');
+        const fpub = Array.from<number>(nostrPubkey(fsk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
+        const syncRes = await fetch(DO_BASE + '/sync', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ secret: fsecret, wallet_account_id: nearAccountId ?? 'unknown.testnet' }),
+        });
+        if (!syncRes.ok) {
+          const t = await syncRes.text();
+          throw new Error(`sync failed (${syncRes.status}): ${t.slice(0, 80)}`);
+        }
         const freshRoster = await (await fetch(DO_BASE + '/listeners')).json();
-        const freshPub = Array.from<number>(nostrPubkey(fsk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
-        const freshMine = freshRoster.listeners?.find((l: any) => l.npub === npubEncode(freshPub));
-        if (!freshMine) throw new Error('this npub still isn\u2019t registered — sync didn\u2019t complete; tap Mint again');
-        setRosterInfo({ listeners: freshRoster.listeners, mine: freshMine.npub });
-        secret = Array.from(fsk).join(',');
+        setRosterInfo({ listeners: freshRoster.listeners ?? [], mine: npubEncode(fpub) });
+        secret = fsecret;
       }
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
