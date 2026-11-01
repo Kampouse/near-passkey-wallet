@@ -252,6 +252,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         setRosterInfo({ listeners: freshRoster.listeners ?? [], mine: npubEncode(fpub) });
         secret = fsecret;
       }
+      const ts = Date.now();
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, ts, secret }),
