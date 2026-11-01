@@ -7,7 +7,7 @@
     "deploy": "wrangler deploy"
   },
   "dependencies": {
-    "@noble/ed25519": "^2.1.0",
+    "@noble/ed25519": "^2.3.0",
     "@noble/hashes": "^2.2.0",
     "near-api-js": "^7.2.0"
   },

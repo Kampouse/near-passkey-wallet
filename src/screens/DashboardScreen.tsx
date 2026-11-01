@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, LogPanel, Modal, Toast, ToastMessage } from '../components/ui';
 import { MPC_CONTRACT, formatEthBalance } from '../lib';
@@ -128,7 +128,24 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [busy, setBusy] = useState<string | null>(null);
   const [gasAddress, setGasAddress] = useState<string | null>(null);
   const execPub = localStorage.getItem('cloud_exec_pub');
-  const registered = localStorage.getItem('cloud_exec_registered') === 'true';
+  // Verified against the CONTRACT, not localStorage — a stale flag used to
+  // hide the register button while the registration tx had silently failed.
+  const [registered, setRegistered] = useState<boolean | null>(null);
+
+  const verifyRegistered = async () => {
+    if (!execPub || !wallet.nearAccountId) return;
+    try {
+      const r = await fetch('https://rpc.testnet.near.org', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 'x', method: 'query', params: { request_type: 'call_function', account_id: wallet.nearAccountId, method_name: 'w_session_key', args_base64: btoa('{"session_key_id":"cloud-do"}'), finality: 'final' } }),
+      });
+      const j = await r.json();
+      const res = j?.result?.result ? JSON.parse(new TextDecoder().decode(new Uint8Array(j.result.result))) : null;
+      setRegistered(!!res && res.public_key === 'ed25519:' + hexToB58(JSON.parse('[' + execPub + ']')));
+    } catch { setRegistered(false); }
+  };
+
+  useEffect(() => { verifyRegistered(); /* eslint-disable-line */ }, [execPub, wallet.accountId]);
 
   useEffect(() => {
     const saved = localStorage.getItem('cloud_gas_address');
@@ -158,12 +175,22 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       try { await wallet.revokeSessionKey('cloud-do'); } catch { /* first time — ignore */ }
       const pub = 'ed25519:' + hexToB58(JSON.parse('[' + execPub + ']'));
       await wallet.registerExternalSessionKey('cloud-do', pub);
-      localStorage.setItem('cloud_exec_registered', 'true');
       localStorage.setItem('cloud_exec_registered_pub', execPub);
+      await verifyRegistered();
     } catch (e: any) {
       alert(`register failed: ${e.message}`);
     } finally { setBusy(null); }
   };
+
+  // Auto-register: the moment the bunker panel is live and the key isn't on
+  // chain yet — FaceID sheet IS the confirmation. Button stays as fallback.
+  const autoTried = useRef(false);
+  useEffect(() => {
+    if (!bunkerRunning || !execPub || registered !== false || busy === 'register' || autoTried.current) return;
+    autoTried.current = true;
+    registerCloudKey().finally(() => { setTimeout(verifyRegistered, 1500); });
+    /* eslint-disable-line */
+  }, [bunkerRunning, execPub, registered, busy]);
 
   const resolve = async (p: any, approve: boolean) => {
     setBusy(p.id);
@@ -189,7 +216,9 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     <div style={{ marginTop: 8, fontSize: 11 }}>
       <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7)</div>
       {execPub ? (
-        registered ? (
+        registered === null ? (
+          <div style={{ color: '#9ca3af', marginBottom: 6 }}>checking cloud key on chain…</div>
+        ) : registered ? (
           <div style={{ color: '#4ade80', marginBottom: 6 }}>✓ cloud session key registered — tier-1 auto-run live</div>
         ) : (
           <Button variant="secondary" fullWidth loading={busy === 'register'} onClick={registerCloudKey} style={{ marginBottom: 6 }}>
