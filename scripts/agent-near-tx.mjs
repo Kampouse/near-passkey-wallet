@@ -90,14 +90,14 @@ function handleEvent(e) {
     // real result; only accept an error if no result-bearing response arrives.
     if (error && !result) {
       if (!pendingError) pendingError = error
-      console.log(`[note] got an error response, waiting 8s in case a result follows…`)
+      console.log(`[note] got an error response, waiting 35s in case a result follows…`)
       setTimeout(() => {
         if (done) return
         done = true
         console.error(`DENIED/ERROR: ${pendingError}`)
         for (const s of sockets) try { s.close() } catch { /* */ }
         process.exit(3)
-      }, 8000)
+      }, 35000)
       return
     }
     done = true

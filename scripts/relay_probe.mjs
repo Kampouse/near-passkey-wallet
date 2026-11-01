@@ -14,7 +14,7 @@ const u128 = n => { let v = BigInt(n); const b = []; for (let i = 0; i < 16; i++
 const cat = (...a) => a.flat()
 
 const nonce = Math.floor(Math.random() * 0xFFFFFFFF)
-const created = Math.floor(Date.now() / 1000)
+let created = Math.floor(Date.now() / 1000) - 30
 const receiver = 'pool7.clmm5-51fe5a.testnet'
 
 const msg = new Uint8Array(cat(
@@ -32,7 +32,7 @@ const msg = new Uint8Array(cat(
 const sig = ed25519.sign(sha256(msg), secret)
 
 const argsJson = JSON.stringify({
-  msg: { chain_id: CHAIN_ID, signer_id: wallet, nonce, created_at: new Date().toISOString(), timeout_secs: 600,
+  msg: { chain_id: CHAIN_ID, signer_id: wallet, nonce, created_at: new Date(created * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z'), timeout_secs: 600,
     request: { ops: [], out: { after: [], then: [{ receiver_id: receiver,
       actions: [{ action: 'function_call', receiver_id: receiver, function_name: 'get_state', args: btoa('{}'), deposit: '0', min_gas: '0', gas_weight: '0' }] }] } } },
   session_key_id: 'cloud-do',

@@ -5,4 +5,4 @@ compatibility_flags = ["nodejs_compat"]
 
 [vars]
 RELAY_ACCOUNT_ID = "gork-agent.testnet"
-RPC_URL = "https://rpc.testnet.near.org"
+RPC_URL = "https://rpc.testnet.fastnear.com"

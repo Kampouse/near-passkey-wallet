@@ -1275,7 +1275,18 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ secret: Array.from(secretKey).join(','), current: currentSk ? Array.from(currentSk.secretKey ?? []).join(',') : undefined, wallet_account_id: walletRef.current?.nearAccountId }),
           });
-          const out: any = await res.json();
+          let out: any = await res.json();
+          // Account may still be restoring on a fresh page — retry once.
+          if (!out.ok && String(out.error || '').includes('wallet_account_id')) {
+            addLog('cloud sync raced account restore — retrying in 3s…');
+            await new Promise(r => setTimeout(r, 3000));
+            const retry = await fetch(DO_URL, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ secret: Array.from(secretKey).join(','), current: currentSk ? Array.from(currentSk.secretKey ?? []).join(',') : undefined, wallet_account_id: walletRef.current?.nearAccountId }),
+            });
+            out = await retry.json();
+          }
           if (out.ok && out.exec_pub_hex) {
             localStorage.setItem('cloud_exec_pub', out.exec_pub_hex);
             if (localStorage.getItem('cloud_exec_registered_pub') !== out.exec_pub_hex) {
