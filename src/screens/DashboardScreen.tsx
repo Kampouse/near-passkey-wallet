@@ -207,9 +207,12 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           err = `execution failed: ${e.message}`;
         }
       }
+      const msg = `resolve:${p.id}:${approve}:${txHash ?? ''}:${err ?? (approve ? '' : 'denied by human')}`;
+      const auth = wallet.cloudSignResolve?.(msg);
+      if (!auth) throw new Error('bunker not started — cannot sign resolve');
       await fetch(DO_BASE + '/resolve', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pend_id: p.id, approve, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human') }),
+        body: JSON.stringify({ pend_id: p.id, approve, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human'), pub_hex: auth.pub_hex, sig_hex: auth.sig_hex }),
       });
     } finally { setBusy(null); }
   };

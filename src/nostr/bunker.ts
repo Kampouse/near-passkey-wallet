@@ -152,6 +152,22 @@ export class Nip46Bunker {
   /**
    * Create bunker:// URI for pairing
    */
+  /// ed25519-sign an arbitrary utf8 message with the exec session secret
+  /// (PRF-derived) — used to authorize /resolve calls to the cloud DO.
+  signResolveMessage(msg: string): { pub_hex: string; sig_hex: string } | null {
+    if (!this.sessionSecretKey) return null;
+    // @ts-ignore - nostr-tools subpath imports work at runtime
+    const { ed25519, getPublicKey } = require('@noble/curves/ed25519.js');
+    // @ts-ignore
+    const { sha256 } = require('@noble/hashes/sha256');
+    const pub = getPublicKey(this.sessionSecretKey);
+    const sig = ed25519.sign(sha256(new TextEncoder().encode(msg)), this.sessionSecretKey);
+    return {
+      pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
+      sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
+    };
+  }
+
   createBunkerUri(secret = ''): string {
     const relayParams = this.relays
       .map(r => `relay=${encodeURIComponent(r)}`)

@@ -58,7 +58,7 @@ console.log(`requesting:   ${actions.length} action(s) via ${RELAYS.length} rela
 const reqId = `agt_${Date.now()}`
 const request = JSON.stringify({ id: reqId, method: 'sign_near_tx', params: [JSON.stringify({ actions })] })
 
-// ── publish the request (SimplePool.publish works fine) ──
+// ── transport: direct HTTP to the DO first, relays as fallback ──
 const pool = new SimplePool()
 const convoKey = nip44.getConversationKey(sk, bunkerPub)
 const content = nip44.encrypt(request, convoKey)
@@ -66,7 +66,77 @@ const event = finalizeEvent(
   { kind: KIND_BUNKER, created_at: Math.floor(Date.now() / 1000), tags: [['p', bunkerPub]], content },
   sk,
 )
-await Promise.any(pool.publish(RELAYS, event))
+
+const DO_BASE = 'https://bunker-do.kj95hgdgnn.workers.dev'
+async function directSend(ev) {
+  const r = await fetch(`${DO_BASE}/agent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ event: ev }),
+  })
+  if (!r.ok) throw new Error(`direct: ${r.status} ${await r.text()}`)
+  return r.json()
+}
+
+let directAnswer = null
+try {
+  directAnswer = await directSend(event)
+} catch (e) {
+  console.log(`[note] direct transport unavailable (${String(e.message).slice(0, 80)}) — falling back to relays`)
+}
+
+if (directAnswer && directAnswer.status === 'done' && directAnswer.response_event) {
+  // tier-1: response came back in the same call — decrypt and print.
+  const e = directAnswer.response_event
+  const plain = nip44.decrypt(e.content, convoKey)
+  const parsed = JSON.parse(plain)
+  const result = Array.isArray(parsed) ? parsed[2] : parsed.result
+  const error = Array.isArray(parsed) ? null : parsed.error
+  if (error) {
+    console.error(`DENIED/ERROR: ${error}`)
+  } else {
+    console.log(`EXECUTED: ${result}`)
+    try {
+      const { tx_hash } = JSON.parse(result)
+      console.log(`tx hash: ${tx_hash}`)
+      console.log(`explorer: https://testnet.near.rocks/tx/${tx_hash}`)
+    } catch { /* non-tx result */ }
+  }
+  process.exit(error ? 3 : 0)
+}
+
+if (directAnswer && directAnswer.status === 'queued') {
+  // tier-2: queued for Telegram approval — poll until resolved (10-min window).
+  const pend = directAnswer.pend_id
+  console.log(`request ${reqId} queued (${pend}) — waiting for your Telegram tap…`)
+  for (let i = 0; i < 200; i++) {
+    await new Promise(res => setTimeout(res, 3000))
+    const st = await (await fetch(`${DO_BASE}/agent-status?pend=${pend}`)).json()
+    if (st.status === 'pending') continue
+    if (st.status === 'approved') {
+      const txh = st.tx_hash
+      const sv = st.success_value ?? ''
+      if (!txh) {
+        console.log(`APPROVED but execution returned no tx — error: ${st.error ?? 'unknown'}`)
+        process.exit(3)
+      }
+      const failed = sv && !/^ok$/i.test(sv.trim())
+      if (failed) {
+        console.log(`APPROVED but ACTION FAILED — contract said: ${sv}`)
+        console.log(`tx record (did NOT succeed): https://testnet.near.rocks/tx/${txh}`)
+        process.exit(3)
+      }
+      console.log(`APPROVED + EXECUTED`)
+      console.log(`tx hash: ${txh}`)
+      console.log(`explorer: https://testnet.near.rocks/tx/${txh}`)
+      process.exit(0)
+    }
+    console.error(`DENIED/ERROR: ${st.error ?? st.status}`)
+    process.exit(3)
+  }
+  console.error('TIMEOUT: no decision in 10 minutes')
+  process.exit(4)
+}
+
 console.log(`request ${reqId} published — waiting for approval in the wallet app…`)
 
 // ── receive the response via raw WebSockets (SimplePool subs are silent) ──

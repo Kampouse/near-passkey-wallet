@@ -76,6 +76,7 @@ interface WalletContextValue {
   createSessionKey: () => Promise<void>;
   registerExternalSessionKey: (sessionKeyId: string, publicKey: string) => Promise<any>;
   cloudExecuteNear: (actions: any[]) => Promise<{ tx_hash: string }>;
+  cloudSignResolve: (msg: string) => { pub_hex: string; sig_hex: string } | null;
   revokeSessionKey: (id: string) => Promise<void>;
   revokeAllSessionKeys: () => Promise<void>;
   getSessionKeys: () => Promise<void>;
@@ -1378,6 +1379,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const b = bunkerRef.current;
       if (!b?.executeNearTx) throw new Error('bunker not started — start it to execute cloud-queued requests');
       return b.executeNearTx({ actions });
+    },
+    cloudSignResolve: (msg: string) => {
+      const b = bunkerRef.current;
+      return b?.signResolveMessage ? b.signResolveMessage(msg) : null;
     },
     revokeSessionKey: handleRevokeSessionKey,
     revokeAllSessionKeys: handleRevokeAllSessionKeys,
