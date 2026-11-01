@@ -1279,6 +1279,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             if (localStorage.getItem('cloud_exec_registered_pub') !== out.exec_pub_hex) {
               localStorage.removeItem('cloud_exec_registered');
             }
+            if (out.gas_address) {
+              localStorage.setItem('cloud_gas_address', out.gas_address);
+              addLog(`☁ gas pocket ${out.gas_address.slice(0, 12)}… — fund it once (0.5 N) to enable direct execution`);
+            }
             addLog(`☁ cloud bunker synced — same npub answers 24/7`);
             addLog(`☁ cloud exec key ready — register it in Session Keys to enable tier-1`);
           } else {

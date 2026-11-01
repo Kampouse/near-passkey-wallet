@@ -126,8 +126,14 @@ function hexToB58(bytes: number[]): string {
 function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunning: boolean }) {
   const [pending, setPending] = useState<any[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [gasAddress, setGasAddress] = useState<string | null>(null);
   const execPub = localStorage.getItem('cloud_exec_pub');
   const registered = localStorage.getItem('cloud_exec_registered') === 'true';
+
+  useEffect(() => {
+    const saved = localStorage.getItem('cloud_gas_address');
+    if (saved) setGasAddress(saved);
+  }, []);
 
   useEffect(() => {
     if (!bunkerRunning) return;
@@ -192,6 +198,11 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         )
       ) : (
         <div style={{ color: '#6b7280', marginBottom: 6 }}>restart bunker to sync the cloud key</div>
+      )}
+      {gasAddress && (
+        <div style={{ color: '#9ca3af', marginBottom: 6, wordBreak: 'break-all' }}>
+          ⛽ gas pocket (fund once, 0.5 N): <span style={{ fontFamily: 'monospace', color: '#e5e7eb' }}>{gasAddress}</span>
+        </div>
       )}
       {pending.map((p) => (
         <div key={p.id} style={{ marginTop: 8, padding: 10, border: '1px solid #f59e0b', borderRadius: 8, background: 'rgba(245,158,11,0.08)' }}>
