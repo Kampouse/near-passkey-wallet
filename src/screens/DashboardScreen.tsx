@@ -208,6 +208,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [pairLabel, setPairLabel] = useState('');
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairErr, setPairErr] = useState<string | null>(null);
+  const [rosterInfo, setRosterInfo] = useState<{ listeners: { npub: string; canonical: boolean }[]; mine: string | null } | null>(null);
   const mintPairCode = async () => {
     setPairErr(null); setPairCode(null);
     const label = pairLabel.trim().slice(0, 40) || 'paired-agent';
@@ -215,26 +216,22 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       // Prefer the live bunker signer; fall back to the stored session key —
       // minting a code only needs a SIGNATURE, not a running bunker.
       // INVERSE trust: the DO mints for anyone proving a REGISTERED listener
-      // secret (same trust as /sync) or the owner token. Owner never 403s.
-      const ts = Date.now();
-      let secret: string | null = null;
+      // secret. The roster is public — show it, mark this device, no dead ends.
+      const roster = await (await fetch(DO_BASE + '/listeners')).json();
       const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
       const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
-      const expectedPub = await (async () => {
-        try {
-          const st = await (await fetch(DO_BASE + '/status')).json();
-          const nip19mod: any = await import('nostr-tools/nip19');
-          const dec = nip19mod.nip19 ? nip19mod.nip19.decode(st.npub) : nip19mod.decode(st.npub);
-          return dec.data as string;
-        } catch { return null; }
-      })();
-      if (sk && sk.length === 32 && expectedPub) {
-        const pubHex = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
-        if (pubHex === expectedPub) secret = Array.from(sk).join(',');
+      let devicePub: string | null = null;
+      if (sk && sk.length === 32) {
+        devicePub = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
       }
-      if (!secret) {
-        throw new Error('this device\u2019s session key doesn\u2019t match the bunker — Start the bunker once (FaceID) to re-derive it, then Mint');
+      const nip19mod: any = await import('nostr-tools/nip19');
+      const npubEncode = (hex: string) => (nip19mod.nip19 ?? nip19mod).npubEncode(hex);
+      const mine = roster.listeners?.find((l: any) => l.npub === (devicePub ? npubEncode(devicePub) : null));
+      setRosterInfo({ listeners: roster.listeners ?? [], mine: mine?.npub ?? null });
+      if (!mine || !sk) {
+        throw new Error('this device\u2019s key isn\u2019t in the bunker\u2019s listener list — Start the bunker once (FaceID) to register it, then Mint');
       }
+      const secret = Array.from(sk).join(',');
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, ts, secret }),
@@ -322,6 +319,15 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       {/* ── Pair a new agent ── */}
       <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(148,163,184,0.25)' }}>
         <div style={{ color: '#9ca3af', marginBottom: 6 }}>🤝 Pair a new agent</div>
+        {rosterInfo && rosterInfo.listeners.length > 0 && (
+          <div style={{ marginBottom: 6 }}>
+            {rosterInfo.listeners.map((l) => (
+              <div key={l.npub} style={{ fontFamily: 'monospace', fontSize: 10, color: l.npub === rosterInfo.mine ? '#4ade80' : '#6b7280', wordBreak: 'break-all' }}>
+                {l.npub.slice(0, 24)}… {l.npub === rosterInfo.mine ? '← this device ✓' : l.canonical ? '(canonical)' : ''}
+              </div>
+            ))}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 6 }}>
           <input
             value={pairLabel}
