@@ -145,7 +145,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     } catch { setRegistered(false); }
   };
 
-  useEffect(() => { verifyRegistered(); /* eslint-disable-line */ }, [execPub, wallet.accountId]);
+  useEffect(() => { verifyRegistered(); /* eslint-disable-line */ }, [execPub, wallet.nearAccountId, bunkerRunning]);
 
   useEffect(() => {
     const saved = localStorage.getItem('cloud_gas_address');
