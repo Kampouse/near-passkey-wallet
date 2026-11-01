@@ -3,6 +3,8 @@ import { useWallet } from '../hooks';
 import { Button, Card, Input, LogPanel, Modal, Toast, ToastMessage } from '../components/ui';
 import { MPC_CONTRACT, formatEthBalance } from '../lib';
 import { Scanner } from '@yudiel/react-qr-scanner';
+// @ts-ignore
+import { ed25519 } from '@noble/curves/ed25519.js';
 import {
   Wallet,
   Send,
@@ -206,8 +208,21 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     setPairErr(null); setPairCode(null);
     const label = pairLabel.trim().slice(0, 40) || 'paired-agent';
     try {
-      const auth = wallet.cloudSignResolve?.(`pair-start:${label}:${Date.now()}`);
-      if (!auth) throw new Error('bunker not started — start it to sign the pairing request');
+      // Prefer the live bunker signer; fall back to the stored session key —
+      // minting a code only needs a SIGNATURE, not a running bunker.
+      let auth = wallet.cloudSignResolve?.(`pair-start:${label}:${Date.now()}`);
+      if (!auth) {
+        const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+        if (stored?.secretKey) {
+          const sk = new Uint8Array(stored.secretKey);
+          if (sk.length !== 32) throw new Error('stored session key is corrupt — Start the bunker once to re-derive it');
+          const pub = ed25519.getPublicKey(sk);
+          const ts = Date.now();
+          const sig = ed25519.sign(new TextEncoder().encode(`pair-start:${label}:${ts}`), sk);
+          auth = { pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''), sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('') };
+        }
+      }
+      if (!auth) throw new Error('no session key on this device — Start the bunker once (FaceID) to derive it, then mint');
       const r = await fetch(DO_BASE + '/pair-start', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label, ts: Date.now(), ...auth }),
