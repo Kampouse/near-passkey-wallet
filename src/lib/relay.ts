@@ -60,7 +60,7 @@ export async function submitViaRelay(
   const res = await fetch('https://bunker-do.kj95hgdgnn.workers.dev/submit-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ args_base64: argsBase64, pub_hex: toHex(kp.pubkey), sig_hex: toHex(sig) }),
+    body: JSON.stringify({ args_base64: argsBase64, pub_hex: toHex(kp.pubkey), sig_hex: toHex(sig), method }),
   });
   const j: any = await res.json();
   if (!res.ok || !j.ok) throw new Error(j?.error || `submit failed: ${res.status}`);
