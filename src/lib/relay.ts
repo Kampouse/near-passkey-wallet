@@ -31,23 +31,36 @@ export async function submitViaRelay(
   const syncFlag = `session_key_synced:${Array.from(kp.secretKey).join(',')}`;
   if (!localStorage.getItem(syncFlag)) {
     try {
+      const { uiLog } = await import('../lib/uilog');
+      uiLog('submit: registering this tab's session key as a listener…');
       const syncRes = await fetch('https://bunker-do.kj95hgdgnn.workers.dev/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ secret: Array.from(kp.secretKey).join(','), wallet_account_id: walletAccountId }),
       });
-      if (syncRes.ok) localStorage.setItem(syncFlag, '1');
-    } catch { /* retry on next submit */ }
+      if (syncRes.ok) {
+        localStorage.setItem(syncFlag, '1');
+      } else {
+        uiLog(`⚠ session key sync failed (${syncRes.status}): ${(await syncRes.text()).slice(0, 80)}`);
+      }
+    } catch (e: any) {
+      const { uiLog } = await import('../lib/uilog');
+      uiLog(`⚠ session key sync threw: ${String(e?.message ?? e).slice(0, 80)}`);
+    }
   }
   const argsBytes = new TextEncoder().encode(argsJson);
   const hashBits = await crypto.subtle.digest('SHA-256', argsBytes);
   const argsHash = Array.from(new Uint8Array(hashBits)).map(b => b.toString(16).padStart(2, '0')).join('');
   const sig = schnorr.sign(sha256(new TextEncoder().encode(`submit:${argsHash}`)), kp.secretKey);
-  const hex = (u8: Uint8Array) => Array.from(u8).map(b => b.toString(16).padStart(2, '0')).join('');
+  // kp.pubkey (nostr-tools getPublicKey) is ALREADY A HEX STRING. Re-hexing it
+  // char-by-char made a doubled-nibble ghost the DO always denied — the third
+  // site of this bug class. Hex stays hex.
+  const toHex = (x: unknown): string =>
+    typeof x === 'string' ? x : Array.from(x as Uint8Array).map(b => (b as number).toString(16).padStart(2, '0')).join('');
   const res = await fetch('https://bunker-do.kj95hgdgnn.workers.dev/submit-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ args_base64: argsBase64, pub_hex: hex(kp.pubkey), sig_hex: hex(sig) }),
+    body: JSON.stringify({ args_base64: argsBase64, pub_hex: toHex(kp.pubkey), sig_hex: toHex(sig) }),
   });
   const j: any = await res.json();
   if (!res.ok || !j.ok) throw new Error(j?.error || `submit failed: ${res.status}`);
