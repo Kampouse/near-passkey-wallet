@@ -767,8 +767,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       try {
         result = await submitViaRelay(JSON.stringify(relayArgs), accountId, 'w_execute_session');
       } catch (e: any) {
-        uiLog(`session-key rung rejected: ${String(e?.message ?? e).slice(0, 110)}`);
-        uiLog('falling through to passkey (Face ID)…');
+        const msg = String(e?.message ?? e);
+        if (msg.includes('expired')) {
+          uiLog('old session key has expired — this is normal, not an error');
+        } else {
+          uiLog(`session-key rung rejected: ${msg.slice(0, 110)}`);
+        }
+        uiLog('asking your passkey to sign instead (Face ID)…');
       }
 
       if (result && result.status === 'Failure') {
