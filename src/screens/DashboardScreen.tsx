@@ -212,6 +212,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [tgStatus, setTgStatus] = useState<{ connected: boolean; bot_username: string | null; chat_bound: boolean } | null>(null);
   const [tgToken, setTgToken] = useState('');
   const [tgMsg, setTgMsg] = useState<string | null>(null);
+  const [actErr, setActErr] = useState<string | null>(null);
   useEffect(() => { fetch(DO_BASE + '/tg-status').then(r => r.json()).then(setTgStatus).catch(() => {}); }, []);
   const connectTg = async () => {
     setTgMsg(null);
@@ -289,7 +290,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   };
 
   const resolve = async (p: any, approve: boolean) => {
-    setBusy(p.id);
+    setBusy(p.id); setActErr(null);
     try {
       // ATOMIC claim first: first channel to claim executes; the other gets
       // 'already resolved'. Kills the webapp-vs-Telegram double-execution race.
@@ -330,6 +331,9 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pend_id: p.id, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human'), success_value: sv, pub_hex: completeAuth.pub_hex, sig_hex: completeAuth.sig_hex }),
       });
+      if (err) setActErr(`⚠️ claimed but did NOT execute: ${err}`);
+    } catch (e: any) {
+      setActErr(`❌ ${e?.message ?? String(e)}`);
     } finally { setBusy(null); }
   };
 
