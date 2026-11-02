@@ -9,6 +9,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { sha256 as sha256Hash } from '@noble/hashes/sha2.js';
 // @ts-ignore
 import { getPublicKey as nostrPubkey } from 'nostr-tools/pure';
+import { npubEncode } from 'nostr-tools/nip19';
 import {
   Wallet,
   Send,
@@ -250,8 +251,6 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       if (sk && sk.length === 32) {
         devicePub = Array.from<number>(nostrPubkey(sk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
       }
-      const nip19mod: any = await import('nostr-tools/nip19');
-      const npubEncode = (hex: string) => (nip19mod.nip19 ?? nip19mod).npubEncode(hex);
       const mine = roster.listeners?.find((l: any) => l.npub === (devicePub ? npubEncode(devicePub) : null));
       setRosterInfo({ listeners: roster.listeners ?? [], mine: mine?.npub ?? null });
       let secret: string | null = mine && sk ? Array.from(sk).join(',') : null;
