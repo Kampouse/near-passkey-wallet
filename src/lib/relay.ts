@@ -17,16 +17,26 @@ export async function submitViaRelay(
   method: string = 'w_execute_signed',
 ): Promise<{ tx_hash: string; status: string }> {
   const argsBase64 = btoa(argsJson);
-  const res = await fetch(`${RELAY_URL}/relay`, {
+  // SUBMIT VIA OUR OWN BUNKER DO (PRF pocket), not the third-party relay
+  // worker. The DO only pays gas for signed requests from registered
+  // listener keys, so this stays authenticated end-to-end.
+  const { getOrCreateSessionKeypair } = await import('../nostr/session.js');
+  const { schnorr } = await import('@noble/curves/secp256k1.js');
+  const { sha256 } = await import('@noble/hashes/sha2.js');
+  const kp = await getOrCreateSessionKeypair();
+  const argsBytes = new TextEncoder().encode(argsJson);
+  const hashBits = await crypto.subtle.digest('SHA-256', argsBytes);
+  const argsHash = Array.from(new Uint8Array(hashBits)).map(b => b.toString(16).padStart(2, '0')).join('');
+  const sig = schnorr.sign(sha256(new TextEncoder().encode(`submit:${argsHash}`)), kp.secretKey);
+  const hex = (u8: Uint8Array) => Array.from(u8).map(b => b.toString(16).padStart(2, '0')).join('');
+  const res = await fetch('https://bunker-do.kj95hgdgnn.workers.dev/submit-session', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      method_name: method,
-      args_base64: argsBase64,
-      wallet_account_id: walletAccountId || WALLET_CONTRACT,
-    }),
+    body: JSON.stringify({ args_base64: argsBase64, pub_hex: hex(kp.pubkey), sig_hex: hex(sig) }),
   });
-  return res.json();
+  const j: any = await res.json();
+  if (!res.ok || !j.ok) throw new Error(j?.error || `submit failed: ${res.status}`);
+  return { tx_hash: j.tx_hash, status: 'SuccessValue' };
 }
 
 /**
