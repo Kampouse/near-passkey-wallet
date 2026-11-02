@@ -10,6 +10,7 @@ import { sha256 as sha256Hash } from '@noble/hashes/sha2.js';
 // @ts-ignore
 import { getPublicKey as nostrPubkey } from 'nostr-tools/pure';
 import { npubEncode } from 'nostr-tools/nip19';
+import { uiLog, uiLogSnapshot, UILOG_EVENT, type UiLogLine } from '../lib/uilog';
 import {
   Wallet,
   Send,
@@ -214,6 +215,12 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [tgToken, setTgToken] = useState('');
   const [tgMsg, setTgMsg] = useState<string | null>(null);
   const [actErr, setActErr] = useState<string | null>(null);
+  const [uiLines, setUiLines] = useState<UiLogLine[]>(uiLogSnapshot());
+  useEffect(() => {
+    const h = () => setUiLines(uiLogSnapshot());
+    window.addEventListener(UILOG_EVENT, h);
+    return () => window.removeEventListener(UILOG_EVENT, h);
+  }, []);
   useEffect(() => { fetch(DO_BASE + '/tg-status').then(r => r.json()).then(setTgStatus).catch(() => {}); }, []);
   const connectTg = async () => {
     setTgMsg(null);
@@ -290,23 +297,30 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
 
   const resolve = async (p: any, approve: boolean) => {
     setBusy(p.id); setActErr(null);
+    uiLog(`${approve ? '✅ approve' : '🚫 deny'} tapped for ${p.id}`);
     try {
       // ATOMIC claim first: first channel to claim executes; the other gets
       // 'already resolved'. Kills the webapp-vs-Telegram double-execution race.
       const claimMsg = `claim:${p.id}:${approve}`;
+      uiLog('signing claim with this tab\u2019s bunker key…');
       const claimAuth = wallet.cloudSignResolve?.(claimMsg);
-      if (!claimAuth) throw new Error('bunker not started — cannot sign claim');
+      if (!claimAuth) { uiLog('❌ no signer — bunker not started in this tab'); throw new Error('bunker not started — cannot sign claim'); }
+      uiLog(`signed as ${claimAuth.pub_hex.slice(0, 12)}…`);
       // Roster pre-check: a stale tab holding an old/corrupt key gets named NOW.
       const rosterNow = await (await fetch(DO_BASE + '/listeners')).json();
       if (!rosterNow.listeners?.some((l: any) => l.npub === npubEncode(claimAuth.pub_hex))) {
+        uiLog(`❌ key ${claimAuth.pub_hex.slice(0, 12)}… NOT in roster [${rosterNow.listeners.map((l: any) => l.npub.slice(6, 14)).join(', ')}]`);
         throw new Error(`this TAB's bunker key (${claimAuth.pub_hex.slice(0, 12)}…) isn't registered — reload the page and Start once to re-derive`);
       }
+      uiLog(`key ${claimAuth.pub_hex.slice(0, 12)}… is registered ✓`);
       const claimRes = await (await fetch(DO_BASE + '/resolve-claim', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pend_id: p.id, approve, pub_hex: claimAuth.pub_hex, sig_hex: claimAuth.sig_hex }),
       }));
+      uiLog(`claim → ${claimRes.status}`);
       if (!claimRes.ok) {
         const why = await claimRes.text().catch(() => claimRes.statusText);
+        uiLog(`❌ claim denied: ${why.slice(0, 140)}`);
         throw new Error(claimRes.status === 403
           ? `this device's session key doesn't match the cloud bunker (${why}) — Stop→Start the bunker on the wallet's device to re-sync`
           : `claim rejected: ${why}`);
@@ -316,11 +330,14 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       let sv: string | undefined;
       if (approve) {
         try {
+          uiLog('executing on-chain…');
           const out = await wallet.cloudExecuteNear(p.actions);
           txHash = out?.tx_hash;
           sv = out?.success_value;
+          uiLog(`executed: ${txHash ?? 'no hash?'}`); 
         } catch (e: any) {
           err = `execution failed: ${e.message}`;
+          uiLog(`❌ ${err}`);
         }
       }
       const completeMsg = `complete:${p.id}:${txHash ?? ''}:${err ?? ''}`;
@@ -339,6 +356,14 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   return (
     <div style={{ marginTop: 8, fontSize: 11 }}>
       <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7) <span style={{ color: '#4b5563', fontFamily: 'monospace' }}>ui-#{__BUILD_STAMP__}</span></div>
+      <div style={{ background: '#0a0a0a', border: '1px solid #333', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontFamily: 'monospace', fontSize: 10, lineHeight: 1.5, minHeight: 60 }}>
+        {uiLines.length === 0 && <div style={{ color: '#4b5563' }}>activity log — taps and results appear here</div>}
+        {uiLines.map((l, i) => (
+          <div key={i} style={{ color: l.msg.startsWith('❌') || l.msg.startsWith('⚠️') ? '#f87171' : l.msg.startsWith('✅') ? '#4ade80' : '#a3e635', wordBreak: 'break-all' }}>
+            <span style={{ color: '#4b5563' }}>{l.t}</span> {l.msg}
+          </div>
+        ))}
+      </div>
       {execPub ? (
         registered === null ? (
           <div style={{ color: '#9ca3af', marginBottom: 6 }}>checking cloud key on chain…</div>

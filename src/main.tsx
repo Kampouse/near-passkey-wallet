@@ -16,6 +16,7 @@ window.addEventListener('unhandledrejection', (e) => {
   const t = document.createElement('div');
   t.style.cssText = 'margin-top:6px;padding:10px;border:1px solid #f87171;border-radius:8px;background:rgba(248,113,113,0.15);color:#fca5a5;font-size:11px;word-break:break-word;pointer-events:auto';
   t.textContent = '⚠️ ' + msg.slice(0, 300);
+  import('./lib/uilog').then(m => m.uiLog('REJECTED: ' + msg.slice(0, 180)));
   t.onclick = () => t.remove();
   host.appendChild(t);
   setTimeout(() => t.remove(), 15000);
