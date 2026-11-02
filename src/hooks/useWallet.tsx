@@ -771,6 +771,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Fallback: passkey + relay
+    uiLog('passkey rung: building borsh message…');
     const borshBytes = borshRequestMessageWithSessionActions({
       chain_id: CHAIN_ID,
       signer_id: accountId,
@@ -792,12 +793,20 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     const challenge = computeChallenge(borshBytes);
 
     addLog('Requesting passkey signature...');
-    const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-
+    uiLog(`passkey rung: rawId ${wallet.credentialRawIdUint8?.length ?? 0}B, challenge ${challenge.length}B — prompting Face ID…`);
+    let passkeySig: Awaited<ReturnType<typeof signWithPasskey>>;
+    try {
+      passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
+    } catch (e: any) {
+      uiLog(`❌ Face ID prompt failed: ${String(e?.name ?? '')} ${String(e?.message ?? e).slice(0, 120)}`);
+      throw e;
+    }
+    uiLog('passkey rung: assertion received — building proof…');
     const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
     const relayArgs = { msg: msgJson, proof };
 
     addLog('Submitting NEAR transaction via relay...');
+    uiLog('passkey rung: submitting via pocket…');
     const result = await submitViaRelay(JSON.stringify(relayArgs), accountId);
 
     if (result.status === 'Failure') {
