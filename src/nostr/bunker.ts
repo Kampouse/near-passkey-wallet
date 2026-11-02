@@ -173,9 +173,14 @@ export class Nip46Bunker {
     // is a different pubkey entirely and could never verify DO-side.)
     const pub = nostrPubkey(this.sessionSecretKey as unknown as Uint8Array);
     const sig = schnorrSign(sha256Bytes(new TextEncoder().encode(msg)), this.sessionSecretKey as unknown as Uint8Array);
+    // nostrPubkey() (nostr-tools) returns an ALREADY-HEX STRING. Re-hexing it
+    // char-by-char turned every pubkey into a doubled-nibble ghost that the DO
+    // could never match ("000803…" instead of "0833f489…"). Hex stays hex.
+    const toHex = (x: unknown): string =>
+      typeof x === 'string' ? x : Array.from(x as Uint8Array).map((n) => (n as number).toString(16).padStart(2, '0')).join('');
     return {
-      pub_hex: Array.from<number>(pub as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
-      sig_hex: Array.from<number>(sig as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join(''),
+      pub_hex: toHex(pub),
+      sig_hex: toHex(sig),
     };
   }
 
