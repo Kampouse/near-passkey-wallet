@@ -296,6 +296,11 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       const claimMsg = `claim:${p.id}:${approve}`;
       const claimAuth = wallet.cloudSignResolve?.(claimMsg);
       if (!claimAuth) throw new Error('bunker not started — cannot sign claim');
+      // Roster pre-check: a stale tab holding an old/corrupt key gets named NOW.
+      const rosterNow = await (await fetch(DO_BASE + '/listeners')).json();
+      if (!rosterNow.listeners?.some((l: any) => l.npub === npubEncode(claimAuth.pub_hex))) {
+        throw new Error(`this TAB's bunker key (${claimAuth.pub_hex.slice(0, 12)}…) isn't registered — reload the page and Start once to re-derive`);
+      }
       const claimRes = await (await fetch(DO_BASE + '/resolve-claim', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pend_id: p.id, approve, pub_hex: claimAuth.pub_hex, sig_hex: claimAuth.sig_hex }),
