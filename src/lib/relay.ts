@@ -32,7 +32,7 @@ export async function submitViaRelay(
   if (!localStorage.getItem(syncFlag)) {
     try {
       const { uiLog } = await import('../lib/uilog');
-      uiLog('submit: registering this tab's session key as a listener…');
+      uiLog("submit: registering this tab's session key as a listener…");
       const syncRes = await fetch('https://bunker-do.kj95hgdgnn.workers.dev/sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
