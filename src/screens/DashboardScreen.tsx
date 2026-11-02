@@ -321,6 +321,21 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         body: JSON.stringify({ pend_id: p.id, approve, pub_hex: claimAuth.pub_hex, sig_hex: claimAuth.sig_hex }),
       }));
       uiLog(`claim → ${claimRes.status}`);
+      const claimOut = await claimRes.json().catch(() => ({}));
+      if (claimOut?.tx_hash) {
+        uiLog(`✅ executed by bunker: ${claimOut.tx_hash}`);
+        if (claimOut.success_value) uiLog(`success_value: ${String(claimOut.success_value).slice(0, 120)}`);
+        // resolve-complete so the agent gets its answer
+        const doneMsg = `complete:${p.id}:${claimOut.tx_hash}:`;
+        const doneAuth = wallet.cloudSignResolve?.(doneMsg);
+        if (doneAuth) {
+          await fetch(DO_BASE + '/resolve-complete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ pend_id: p.id, tx_hash: claimOut.tx_hash, success_value: claimOut.success_value, pub_hex: doneAuth.pub_hex, sig_hex: doneAuth.sig_hex }),
+          });
+        }
+        return;
+      }
       if (!claimRes.ok) {
         const why = await claimRes.text().catch(() => claimRes.statusText);
         uiLog(`❌ claim denied: ${why.slice(0, 140)}`);
@@ -328,21 +343,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           ? `this device's session key doesn't match the cloud bunker (${why}) — Stop→Start the bunker on the wallet's device to re-sync`
           : `claim rejected: ${why}`);
       }
-      let txHash: string | undefined;
-      let err: string | undefined;
-      let sv: string | undefined;
-      if (approve) {
-        try {
-          uiLog('executing on-chain…');
-          const out = await wallet.cloudExecuteNear(p.actions);
-          txHash = out?.tx_hash;
-          sv = out?.success_value;
-          uiLog(`executed: ${txHash ?? 'no hash?'}`); 
-        } catch (e: any) {
-          err = `execution failed: ${e.message}`;
-          uiLog(`❌ ${err}`);
-        }
-      }
+      // v55+: the DO executes on claim — the webapp never submits agent pendings itself.
       const completeMsg = `complete:${p.id}:${txHash ?? ''}:${err ?? ''}`;
       const completeAuth = wallet.cloudSignResolve?.(completeMsg);
       if (!completeAuth) return;
