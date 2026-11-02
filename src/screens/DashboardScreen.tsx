@@ -215,6 +215,28 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [tgToken, setTgToken] = useState('');
   const [tgMsg, setTgMsg] = useState<string | null>(null);
   const [actErr, setActErr] = useState<string | null>(null);
+  const [staleBuild, setStaleBuild] = useState(false);
+  useEffect(() => {
+    // Stale-tab detector: a tab kept alive by Safari bfcache runs old code
+    // while production serves the fix — signs with ghost keys and gaslights
+    // everyone. Compare the asset this tab booted with the live-served one.
+    const check = async () => {
+      try {
+        const loaded = (document.querySelector('script[src*="/assets/index-"]') as HTMLScriptElement | null)?.src;
+        if (!loaded) return;
+        const res = await fetch('/', { cache: 'no-store' });
+        const html = await res.text();
+        const live = html.match(/assets\/index-[a-zA-Z0-9_-]+\.js/)?.[0];
+        if (live && !loaded.includes(live)) {
+          setStaleBuild(true);
+          uiLog('⚠ STALE TAB: this tab runs an old build — close it and reload the app');
+        }
+      } catch { /* offline — skip */ }
+    };
+    check();
+    const iv = setInterval(check, 60_000);
+    return () => clearInterval(iv);
+  }, []);
   const [uiLines, setUiLines] = useState<UiLogLine[]>(uiLogSnapshot());
   useEffect(() => {
     const h = () => setUiLines(uiLogSnapshot());
@@ -380,6 +402,11 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
 
   return (
     <div style={{ marginTop: 8, fontSize: 11 }}>
+      {staleBuild && (
+        <div style={{ background: '#7f1d1d', color: '#fecaca', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontWeight: 700 }} onClick={() => location.reload()}>
+          ⚠ THIS TAB IS RUNNING AN OLD BUILD — tap here to reload
+        </div>
+      )}
       <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7) <span style={{ color: '#4b5563', fontFamily: 'monospace' }}>ui-#{__BUILD_STAMP__}</span></div>
       <div style={{ background: '#0a0a0a', border: '1px solid #333', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontFamily: 'monospace', fontSize: 10, lineHeight: 1.5, minHeight: 60 }}>
         {uiLines.length === 0 && <div style={{ color: '#4b5563' }}>activity log — taps and results appear here</div>}
