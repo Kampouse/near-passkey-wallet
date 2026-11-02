@@ -228,10 +228,17 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       if (bytes.length !== 32) throw new Error('cloud exec key unavailable — is the DO awake?');
       const { base58Encode } = await import('../lib');
       const pk = 'ed25519:' + base58Encode(new Uint8Array(bytes));
-      const ops = [
-        { op: 'revoke_session', session_key_id: 'cloud-do' },
-        { op: 'create_session', session_key_id: 'cloud-do', public_key: pk, ttl_secs: 86400 },
-      ];
+      // revoke only if the key still exists on-chain — revoking a deleted
+      // key panics SessionKeyNotFound and reverts the whole tx
+      const { getSessionKey } = await import('../lib');
+      let existing: any = null;
+      try { existing = await getSessionKey(nearAccountId!, 'cloud-do'); } catch { /* view fail → try create-only */ }
+      const ops: any[] = existing
+        ? [
+            { op: 'revoke_session', session_key_id: 'cloud-do' },
+            { op: 'create_session', session_key_id: 'cloud-do', public_key: pk, ttl_secs: 86400 },
+          ]
+        : [{ op: 'create_session', session_key_id: 'cloud-do', public_key: pk, ttl_secs: 86400 }];
       const out = await wallet.cloudExecuteOps(ops);
       uiLog(`✅ cloud key renewed (24h): ${String(out.tx_hash).slice(0, 14)}…`);
     } catch (e: any) {
