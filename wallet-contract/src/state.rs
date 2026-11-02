@@ -74,6 +74,10 @@ pub struct State<PubKey> {
     pub backup_key: Option<PubKey>,
 
     /// Set of used timeout-based nonces.
+    #[borsh(
+        serialize_with = "serialize_nonces",
+        deserialize_with = "deserialize_nonces",
+    )]
     pub nonces: Nonces,
 
     /// A set of enabled extensions.
@@ -113,14 +117,66 @@ fn serialize_backup_key<PubKey: BorshSerialize, W: near_sdk::borsh::io::Write>(
     near_sdk::borsh::BorshSerialize::serialize(key, writer)
 }
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Byte consumed by `deserialize_backup_key` that turned out NOT to be a
+/// backup tag: states written by the original (pre-backup_key) lineage have
+/// no backup field at all, so that byte is the first byte of the nonces
+/// timeout. Stashed here and replayed by `deserialize_nonces`.
+static PENDING_NONCE_PREFIX: AtomicU8 = AtomicU8::new(0xFF);
+
 fn deserialize_backup_key<PubKey: BorshDeserialize, R: near_sdk::borsh::io::Read>(
     reader: &mut R,
 ) -> near_sdk::borsh::io::Result<Option<PubKey>> {
-    // Try to deserialize; if it fails (old state without backup_key),
-    // return None instead of erroring
-    match near_sdk::borsh::BorshDeserialize::deserialize_reader(reader) {
-        Ok(key) => Ok(key),
-        Err(_) => Ok(None),
+    let mut tag = [0u8; 1];
+    reader.read_exact(&mut tag)?;
+    match tag[0] {
+        0x00 => Ok(None),
+        0x01 => Ok(Some(PubKey::deserialize_reader(reader)?)),
+        // Not a backup tag: a lineage state without a backup field. The byte
+        // is the nonces timeout's first byte — replay it, backup = None.
+        other => {
+            PENDING_NONCE_PREFIX.store(other, Ordering::SeqCst);
+            Ok(None)
+        }
+    }
+}
+
+/// Reader that yields one stashed byte before delegating.
+struct PrefixReader<'a, R: near_sdk::borsh::io::Read> {
+    prefix: Option<u8>,
+    inner: &'a mut R,
+}
+
+impl<R: near_sdk::borsh::io::Read> near_sdk::borsh::io::Read for PrefixReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> near_sdk::borsh::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(b) = self.prefix.take() {
+            buf[0] = b;
+            return Ok(1);
+        }
+        self.inner.read(buf)
+    }
+}
+
+fn serialize_nonces<W: near_sdk::borsh::io::Write>(
+    nonces: &Nonces,
+    writer: &mut W,
+) -> near_sdk::borsh::io::Result<()> {
+    near_sdk::borsh::BorshSerialize::serialize(nonces, writer)
+}
+
+fn deserialize_nonces<R: near_sdk::borsh::io::Read>(
+    reader: &mut R,
+) -> near_sdk::borsh::io::Result<Nonces> {
+    let pending = PENDING_NONCE_PREFIX.swap(0xFF, Ordering::SeqCst);
+    if pending != 0xFF {
+        let mut prefixed = PrefixReader { prefix: Some(pending), inner: reader };
+        Nonces::deserialize_reader(&mut prefixed)
+    } else {
+        Nonces::deserialize_reader(reader)
     }
 }
 

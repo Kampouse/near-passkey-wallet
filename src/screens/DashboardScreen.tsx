@@ -322,6 +322,27 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       }));
       uiLog(`claim → ${claimRes.status}`);
       const claimOut = await claimRes.json().catch(() => ({}));
+      if (claimOut?.needs_passkey) {
+        uiLog('value action — passkey signature required (Face ID)…');
+        // The passkey ladder: build msg for the pend's actions, sign via
+        // passkey PRF, submit through the DO pocket (w_execute_signed).
+        try {
+          const out = await wallet.cloudExecuteNear(p.actions);
+          uiLog(`✅ executed via passkey: ${out?.tx_hash ?? 'no hash?'}`);
+          const doneMsg = `complete:${p.id}:${out?.tx_hash ?? ''}:`;
+          const doneAuth = wallet.cloudSignResolve?.(doneMsg);
+          if (doneAuth) {
+            await fetch(DO_BASE + '/resolve-complete', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ pend_id: p.id, tx_hash: out?.tx_hash, success_value: out?.success_value, pub_hex: doneAuth.pub_hex, sig_hex: doneAuth.sig_hex }),
+            });
+          }
+        } catch (e: any) {
+          uiLog(`❌ passkey execution failed: ${String(e?.message ?? e).slice(0, 160)}`);
+          throw e;
+        }
+        return;
+      }
       if (claimOut?.tx_hash) {
         uiLog(`✅ executed by bunker: ${claimOut.tx_hash}`);
         if (claimOut.success_value) uiLog(`success_value: ${String(claimOut.success_value).slice(0, 120)}`);

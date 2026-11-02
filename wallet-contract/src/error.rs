@@ -7,6 +7,10 @@ pub type Result<T, E = Error> = ::core::result::Result<T, E>;
 
 #[derive(Debug, ThisError, FunctionError)]
 pub enum Error {
+    /// A machine (session-key) request tried to move value. Value transfers
+    /// and attached deposits require the passkey-signed path.
+    #[error("value actions require the passkey-signed path")]
+    ValueRequiresOwner,
     #[error("already executed")]
     AlreadyExecuted,
 

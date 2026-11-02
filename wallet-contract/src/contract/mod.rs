@@ -173,6 +173,25 @@ impl Contract {
             return Err(Error::InvalidSignerId(msg.signer_id));
         }
 
+        // 2.5 VALUE REQUIRES THE OWNER. Session execution (machine keys:
+        // cloud DO, any agent-originated key) may only run zero-deposit
+        // function calls. Transfers and attached deposits must go through
+        // the passkey-signed path (execute_signed), so a compromised
+        // machine key structurally cannot move value.
+        {
+            use crate::request::{PromiseAction, PromiseDAG, PromiseSingle};
+            fn has_value(actions: &[PromiseAction]) -> bool {
+                actions.iter().any(|a| a.deposit() > near_sdk::NearToken::from_near(0))
+            }
+            fn dag_has_value(dag: &PromiseDAG) -> bool {
+                dag.after.iter().any(dag_has_value)
+                    || dag.then.iter().any(|ps: &PromiseSingle| has_value(&ps.actions))
+            }
+            if dag_has_value(&msg.request.out) {
+                return Err(Error::ValueRequiresOwner);
+            }
+        }
+
         // 3. Commit nonce (reuse existing replay protection)
         self.nonces.commit(msg.nonce, msg.created_at, msg.timeout)?;
 
@@ -516,3 +535,4 @@ fn decode_near_ed25519_public_key(key: &str) -> Option<[u8; 32]> {
 fn decode_base58(s: &str) -> Option<Vec<u8>> {
     bs58::decode(s).into_vec().ok()
 }
+
