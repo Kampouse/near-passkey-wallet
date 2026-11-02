@@ -760,11 +760,20 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       };
 
       addLog('Submitting session-key tx via relay...');
-      const result = await submitViaRelay(JSON.stringify(relayArgs), accountId, 'w_execute_session');
+      // A value-carrying session is rejected by the contract GUARD ("value
+      // actions require the passkey-signed path") — submitViaRelay THROWS.
+      // That must fall through to the passkey rung, not kill the ladder.
+      let result: { tx_hash: string; status: string } | null = null;
+      try {
+        result = await submitViaRelay(JSON.stringify(relayArgs), accountId, 'w_execute_session');
+      } catch (e: any) {
+        uiLog(`session-key rung rejected: ${String(e?.message ?? e).slice(0, 110)}`);
+        uiLog('falling through to passkey (Face ID)…');
+      }
 
-      if (result.status === 'Failure') {
+      if (result && result.status === 'Failure') {
         addLog(`session-key rung failed (${JSON.stringify(result).slice(0, 120)}) — falling back to passkey`);
-      } else {
+      } else if (result) {
         addLog(`Transaction submitted: ${result.tx_hash}`);
         return { tx_hash: result.tx_hash };
       }
