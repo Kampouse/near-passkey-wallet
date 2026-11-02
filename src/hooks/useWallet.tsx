@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import type { WalletState, Screen } from '../lib/types';
-import {
+import { getSessionKey,
   createPasskey,
   signWithPasskey,
   borshRequestMessageWithDAG,
@@ -718,9 +718,22 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     };
 
     // ─── Try session key + relay (no Face ID, no near-kit) ───
-    const storedKey = wallet.activeSessionKeyId
-      ? await loadSessionKey(wallet.activeSessionKeyId, accountId)
-      : null;
+    // Check the CHAIN's view first: expiry lives on-chain, so a stored key
+    // the contract already expired must not even be attempted.
+    let storedKey: any = null;
+    if (wallet.activeSessionKeyId) {
+      try {
+        const chainKey = await getSessionKey(accountId, wallet.activeSessionKeyId);
+        const exp = Number(chainKey?.expires_at ?? chainKey?.expiry ?? 0);
+        if (chainKey && exp > 0 && exp * 1000 < Date.now()) {
+          uiLog(`session key ${wallet.activeSessionKeyId} expired on-chain — going straight to passkey`);
+        } else {
+          storedKey = await loadSessionKey(wallet.activeSessionKeyId, accountId);
+        }
+      } catch {
+        storedKey = await loadSessionKey(wallet.activeSessionKeyId, accountId);
+      }
+    }
 
     if (storedKey && !storedKey.needsMigration && storedKey.privateKey) {
       addLog('Signing NEAR transaction with session key...');
