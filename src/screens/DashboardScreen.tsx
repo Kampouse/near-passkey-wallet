@@ -216,6 +216,30 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [tgMsg, setTgMsg] = useState<string | null>(null);
   const [actErr, setActErr] = useState<string | null>(null);
   const [staleBuild, setStaleBuild] = useState(false);
+
+  // ── Renew the cloud DO's on-chain session (24h cap) ──
+  const [renewBusy, setRenewBusy] = useState(false);
+  const renewCloudKey = async () => {
+    setRenewBusy(true);
+    try {
+      uiLog('renewing cloud session (24h)…');
+      const pend = await (await fetch(DO_BASE + '/pending')).json();
+      const bytes = String(pend.exec_pub_hex ?? '').split(',').map(Number).filter((n: number) => !isNaN(n));
+      if (bytes.length !== 32) throw new Error('cloud exec key unavailable — is the DO awake?');
+      const { base58Encode } = await import('../lib');
+      const pk = 'ed25519:' + base58Encode(new Uint8Array(bytes));
+      const ops = [
+        { op: 'revoke_session', session_key_id: 'cloud-do' },
+        { op: 'create_session', session_key_id: 'cloud-do', public_key: pk, ttl_secs: 86400 },
+      ];
+      const out = await wallet.cloudExecuteOps(ops);
+      uiLog(`✅ cloud key renewed (24h): ${String(out.tx_hash).slice(0, 14)}…`);
+    } catch (e: any) {
+      uiLog(`❌ renew failed: ${String(e?.message ?? e).slice(0, 140)}`);
+    } finally {
+      setRenewBusy(false);
+    }
+  };
   useEffect(() => {
     // Stale-tab detector: a tab kept alive by Safari bfcache runs old code
     // while production serves the fix — signs with ghost keys and gaslights
@@ -387,14 +411,15 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           : `claim rejected: ${why}`);
       }
       // v55+: the DO executes on claim — the webapp never submits agent pendings itself.
-      const completeMsg = `complete:${p.id}:${txHash ?? ''}:${err ?? ''}`;
+      const completeMsg = `complete:${p.id}::`; // legacy branch: no txHash in scope
+      // txHash/err unavailable in this legacy branch — empty completes resolve
       const completeAuth = wallet.cloudSignResolve?.(completeMsg);
       if (!completeAuth) return;
       await fetch(DO_BASE + '/resolve-complete', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pend_id: p.id, tx_hash: txHash, error: err ?? (approve ? undefined : 'denied by human'), success_value: sv, pub_hex: completeAuth.pub_hex, sig_hex: completeAuth.sig_hex }),
+        body: JSON.stringify({ pend_id: p.id, pub_hex: completeAuth.pub_hex, sig_hex: completeAuth.sig_hex }), // legacy branch: no tx to report
       });
-      if (err) setActErr(`⚠️ claimed but did NOT execute: ${err}`);
+      
     } catch (e: any) {
       setActErr(`❌ ${e?.message ?? String(e)}`);
     } finally { setBusy(null); }
@@ -407,6 +432,13 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           ⚠ THIS TAB IS RUNNING AN OLD BUILD — tap here to reload
         </div>
       )}
+      <button
+        onClick={renewCloudKey}
+        disabled={renewBusy}
+        style={{ background: renewBusy ? '#333' : '#1e3a5f', color: '#93c5fd', border: '1px solid #2d4a6b', borderRadius: 8, padding: '8px 12px', marginBottom: 8, fontSize: 12, fontWeight: 600, minHeight: 44, width: '100%' }}
+      >
+        {renewBusy ? 'renewing…' : '🔑 Renew cloud key (24h)'}
+      </button>
       <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7) <span style={{ color: '#4b5563', fontFamily: 'monospace' }}>ui-#{__BUILD_STAMP__}</span></div>
       <div style={{ background: '#0a0a0a', border: '1px solid #333', borderRadius: 8, padding: '8px 10px', marginBottom: 8, fontFamily: 'monospace', fontSize: 10, lineHeight: 1.5, minHeight: 60 }}>
         {uiLines.length === 0 && <div style={{ color: '#4b5563' }}>activity log — taps and results appear here</div>}

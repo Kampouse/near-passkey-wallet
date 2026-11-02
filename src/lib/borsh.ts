@@ -137,6 +137,46 @@ export function borshRequestMessageWithSessionActions(msg: {
  * Build the borsh-serialized RequestMessage with PromiseDAG.
  * This is needed for the challenge hash computation.
  */
+/**
+ * Borsh RequestMessage carrying OPS (e.g. create_session for the cloud DO).
+ * WalletOp borsh discriminants mirror crates: CreateSession=3, RevokeSession=4.
+ * DAG is empty — ops-only request.
+ */
+export function borshRequestMessageWithOps(msg: {
+  chain_id: string;
+  signer_id: string;
+  nonce: number;
+  created_at: number;
+  timeout: number;
+  ops: Array<any>;
+}): Uint8Array {
+  const parts: Uint8Array[] = [];
+  parts.push(borshU32(msg.ops.length));
+  for (const op of msg.ops) {
+    if (op.op === 'revoke_session') {
+      parts.push(new Uint8Array([4]));
+      parts.push(borshString(op.session_key_id));
+    } else if (op.op === 'create_session') {
+      parts.push(new Uint8Array([3]));
+      parts.push(borshString(op.session_key_id));
+      parts.push(borshString(op.public_key));
+      parts.push(borshU32(op.ttl_secs));
+    } else {
+      throw new Error(`unsupported op for borsh: ${op.op}`);
+    }
+  }
+  return concat(
+    borshString(msg.chain_id),
+    borshString(msg.signer_id),
+    borshU32(msg.nonce),
+    borshU32(msg.created_at),
+    borshU32(msg.timeout),
+    ...parts,
+    borshU32(0), // after: empty
+    borshU32(0), // then: empty
+  );
+}
+
 export function borshRequestMessageWithDAG(msg: {
   signer_id: string;
   nonce: number;
@@ -175,63 +215,6 @@ export function borshRequestMessageWithDAG(msg: {
   );
 }
 
-/**
- * Borsh-serialize a RequestMessage with ops (for CreateSession/RevokeSession/RevokeAllSessions/SetBackupKey/RemoveBackupKey).
- * The ops are serialized as borsh WalletOp variants.
- *
- * WalletOp::CreateSession { session_key_id, public_key, ttl_secs } = discriminant 3
- * WalletOp::RevokeSession { session_key_id } = discriminant 4
- * WalletOp::RevokeAllSessions = discriminant 5
- * WalletOp::SetBackupKey { public_key } = discriminant 6
- * WalletOp::RemoveBackupKey = discriminant 7
- */
-export function borshRequestMessageWithOps(msg: {
-  chain_id: string;
-  signer_id: string;
-  nonce: number;
-  created_at: number;
-  timeout: number;
-  ops: WalletOp[];
-}): Uint8Array {
-  const opsParts: Uint8Array[] = [];
-
-  for (const op of msg.ops) {
-    if (op.type === 'CreateSession') {
-      // Discriminant 3
-      opsParts.push(new Uint8Array([3]));
-      opsParts.push(borshString(op.session_key_id));
-      opsParts.push(borshString(op.public_key));
-      opsParts.push(borshU32(op.ttl_secs));
-    } else if (op.type === 'RevokeSession') {
-      // Discriminant 4
-      opsParts.push(new Uint8Array([4]));
-      opsParts.push(borshString(op.session_key_id));
-    } else if (op.type === 'RevokeAllSessions') {
-      // Discriminant 5
-      opsParts.push(new Uint8Array([5]));
-    } else if (op.type === 'SetBackupKey') {
-      // Discriminant 6
-      opsParts.push(new Uint8Array([6]));
-      opsParts.push(borshString(op.public_key));
-    } else if (op.type === 'RemoveBackupKey') {
-      // Discriminant 7
-      opsParts.push(new Uint8Array([7]));
-    }
-  }
-
-  return concat(
-    borshString(msg.chain_id),
-    borshString(msg.signer_id),
-    borshU32(msg.nonce),
-    borshU32(msg.created_at),
-    borshU32(msg.timeout),
-    borshU32(msg.ops.length),
-    ...opsParts,
-    // PromiseDAG: empty after + empty then
-    borshU32(0),
-    borshU32(0),
-  );
-}
 
 /**
  * Compute the challenge hash that the passkey must sign.

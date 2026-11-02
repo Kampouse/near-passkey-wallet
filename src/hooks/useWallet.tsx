@@ -78,6 +78,7 @@ interface WalletContextValue {
   registerExternalSessionKey: (sessionKeyId: string, publicKey: string) => Promise<any>;
   cloudExecuteNear: (actions: any[]) => Promise<{ tx_hash: string }>;
   cloudSignResolve: (msg: string) => { pub_hex: string; sig_hex: string } | null;
+  cloudExecuteOps: (ops: any[]) => Promise<{ tx_hash: string }>;
   revokeSessionKey: (id: string) => Promise<void>;
   revokeAllSessionKeys: () => Promise<void>;
   getSessionKeys: () => Promise<void>;
@@ -1428,6 +1429,21 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     cloudSignResolve: (msg: string) => {
       const b = bunkerRef.current;
       return b?.signResolveMessage ? b.signResolveMessage(msg) : null;
+    },
+    cloudExecuteOps: async (ops: any[]) => {
+      const acct = walletRef.current?.nearAccountId;
+      if (!acct) throw new Error('login first');
+      const now = Math.floor(Date.now() / 1000);
+      const nonce = generateSecureNonce();
+      const createdAtTs = now - 30;
+      const created = new Date(createdAtTs * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const msgJson = { chain_id: CHAIN_ID, signer_id: acct, nonce, created_at: created, timeout_secs: 600, request: { ops, out: { after: [], then: [] } } };
+      const borshBytes = borshRequestMessageWithOps({ chain_id: CHAIN_ID, signer_id: acct, nonce, created_at: createdAtTs, timeout: 600, ops });
+      const challenge = computeChallenge(borshBytes);
+      uiLog(`signing ops [${ops.map((o: any) => o.op).join(', ')}] with passkey…`);
+      const sig = await signWithPasskey(walletRef.current!.credentialRawIdUint8, challenge);
+      const proof = buildProof(sig.authenticatorData, sig.clientDataJSON, sig.signature);
+      return submitViaRelay(JSON.stringify({ msg: msgJson, proof }), acct);
     },
     revokeSessionKey: handleRevokeSessionKey,
     revokeAllSessionKeys: handleRevokeAllSessionKeys,
