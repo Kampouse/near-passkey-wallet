@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
+import { uiLog } from '../lib/uilog';
 import type { WalletState, Screen } from '../lib/types';
 import { getSessionKey,
   createPasskey,
