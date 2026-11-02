@@ -718,10 +718,15 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     };
 
     // ─── Try session key + relay (no Face ID, no near-kit) ───
+    // VALUE actions skip the session rung entirely: the contract guard would
+    // reject them anyway — the button goes straight to the passkey.
+    const isValue = dagActions.some((a: any) =>
+      a.action === 'transfer' ? String(a.amount ?? '0') !== '0' : String(a.deposit ?? '0') !== '0');
+    if (isValue) uiLog('value action — signing directly with your passkey (Face ID)…');
     // Check the CHAIN's view first: expiry lives on-chain, so a stored key
     // the contract already expired must not even be attempted.
     let storedKey: any = null;
-    if (wallet.activeSessionKeyId) {
+    if (!isValue && wallet.activeSessionKeyId) {
       try {
         const chainKey = await getSessionKey(accountId, wallet.activeSessionKeyId);
         const exp = Number(chainKey?.expires_at ?? chainKey?.expiry ?? 0);
