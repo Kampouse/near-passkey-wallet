@@ -219,6 +219,9 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   useEffect(() => {
     const h = () => setUiLines(uiLogSnapshot());
     window.addEventListener(UILOG_EVENT, h);
+    (window as any).__bunkerKeyDebug = (info: any) =>
+      uiLog(`signer holds sk[${info.sk_len}] = {${info.sk_head}…}`);
+    window.addEventListener(UILOG_EVENT, h);
     return () => window.removeEventListener(UILOG_EVENT, h);
   }, []);
   useEffect(() => { fetch(DO_BASE + '/tg-status').then(r => r.json()).then(setTgStatus).catch(() => {}); }, []);

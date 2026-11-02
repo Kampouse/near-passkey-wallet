@@ -161,6 +161,13 @@ export class Nip46Bunker {
   /// (PRF-derived) — used to authorize /resolve calls to the cloud DO.
   signResolveMessage(msg: string): { pub_hex: string; sig_hex: string } | null {
     if (!this.sessionSecretKey) return null;
+    try {
+      // @ts-ignore optional runtime dependency (main.tsx wires window hook)
+      window.__bunkerKeyDebug?.({
+        sk_len: (this.sessionSecretKey as any).length,
+        sk_head: Array.from((this.sessionSecretKey as any).slice(0, 8)).join(','),
+      });
+    } catch {}
     // Resolve/pair sigs are BIP-340 SCHNORR with the NOSTR listener pubkey —
     // the exact key the DO holds in its listeners map. (ed25519-of-the-same-seed
     // is a different pubkey entirely and could never verify DO-side.)
