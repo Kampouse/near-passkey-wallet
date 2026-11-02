@@ -338,7 +338,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
 
   return (
     <div style={{ marginTop: 8, fontSize: 11 }}>
-      <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7)</div>
+      <div style={{ color: '#9ca3af', marginBottom: 6 }}>☁ Cloud bunker (24/7) <span style={{ color: '#4b5563', fontFamily: 'monospace' }}>ui-#{__BUILD_STAMP__}</span></div>
       {execPub ? (
         registered === null ? (
           <div style={{ color: '#9ca3af', marginBottom: 6 }}>checking cloud key on chain…</div>
