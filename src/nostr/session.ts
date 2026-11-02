@@ -27,8 +27,18 @@ export function getOrCreateSessionKeypair(seed?: Uint8Array): SessionKeypair {
       if (stored) {
         const data = JSON.parse(stored)
         const secretKey = new Uint8Array(data.secretKey)
-        console.log('[Session] Loaded existing session key:', data.pubkey.slice(0, 16) + '...')
-        return { secretKey, pubkey: data.pubkey }
+        // VERIFY the stored key actually derives its stored pubkey. A poisoned
+        // entry from an old deploy (nibble-array garbage) once synced itself as
+        // a listener and signed claims that could never verify.
+        let derived: string | null = null
+        try { derived = getPublicKey(secretKey) } catch { /* corrupt */ }
+        if (!derived || derived !== data.pubkey) {
+          console.warn('[Session] Stored session key is CORRUPT (pubkey mismatch) — discarding it')
+          localStorage.removeItem(STORAGE_KEY)
+        } else {
+          console.log('[Session] Loaded existing session key:', data.pubkey.slice(0, 16) + '...')
+          return { secretKey, pubkey: data.pubkey }
+        }
       }
     } catch (err) {
       console.warn('[Session] Failed to load session key:', err)
