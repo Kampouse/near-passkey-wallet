@@ -1284,7 +1284,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
               // contract (owner-signed) pays them from the wallet's balance
               let argsObj: any = {};
               try { argsObj = JSON.parse(atob(a.args || 'e30=')); } catch { argsObj = {}; }
-              return { type: 'FunctionCall', params: { methodName: a.function_name, args: argsObj, gas: Number(a.min_gas) || 30000000000000 } };
+              return { type: 'FunctionCall', params: { methodName: a.function_name ?? a.method_name ?? '', args: argsObj, gas: Number(a.min_gas) || 30000000000000, deposit: dep } };
             }
             throw new Error(`Unsupported action: ${a.action}`);
           });
