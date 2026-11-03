@@ -678,16 +678,23 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
     // Convert near-connect actions to wallet DAG actions (JSON format for contract)
     const dagActions = (actions || []).map((a: any) => {
-      if (a.type === 'Transfer') {
-        return { action: 'transfer', amount: String(a.params?.amount || '0') };
+      // two input shapes: near-connect ({type, params}) and the contract
+      // shape the DO pends carry ({action, function_name, args b64, deposit})
+      if (a.type === 'Transfer' || a.action === 'transfer') {
+        return { action: 'transfer', amount: String(a.params?.amount || a.amount || a.deposit || '0') };
       }
-      if (a.type === 'FunctionCall') {
+      if (a.type === 'FunctionCall' || a.action === 'function_call') {
+        const dep = a.params?.deposit ?? a.deposit ?? '0';
+        const hasArgs = a.params?.args != null;
+        const argsB64 = hasArgs
+          ? (typeof a.params.args === 'string' ? btoa(a.params.args) : btoa(JSON.stringify(a.params.args)))
+          : (a.args || '');
         return {
           action: 'function_call',
-          function_name: a.params?.methodName || '',
-          args: a.params?.args ? btoa(JSON.stringify(a.params.args)) : '',
-          deposit: '0',
-          min_gas: String(a.params?.gas || '30000000000000'),
+          function_name: a.params?.methodName || a.function_name || a.method_name || '',
+          args: argsB64,
+          deposit: String(dep),
+          min_gas: String(a.params?.gas || a.min_gas || '30000000000000'),
           gas_weight: '0',
         };
       }
