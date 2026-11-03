@@ -211,7 +211,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const [pairCode, setPairCode] = useState<string | null>(null);
   const [pairErr, setPairErr] = useState<string | null>(null);
   const [rosterInfo, setRosterInfo] = useState<{ listeners: { npub: string; canonical: boolean }[]; mine: string | null } | null>(null);
-  const [tgStatus, setTgStatus] = useState<{ connected: boolean; bot_username: string | null; chat_bound: boolean } | null>(null);
+  const [tgStatus, setTgStatus] = useState<{ connected: boolean; bot_username: string | null; chat_bound: boolean; rostered?: boolean } | null>(null);
   const [tgToken, setTgToken] = useState('');
   const [tgMsg, setTgMsg] = useState<string | null>(null);
   const [actErr, setActErr] = useState<string | null>(null);
@@ -277,7 +277,17 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     window.addEventListener(UILOG_EVENT, h);
     return () => window.removeEventListener(UILOG_EVENT, h);
   }, []);
-  useEffect(() => { fetch(DO_BASE + '/tg-status').then(r => r.json()).then(setTgStatus).catch(() => {}); }, []);
+  useEffect(() => {
+    (async () => {
+      try {
+        const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+        const sk = stored?.secretKey ? new Uint8Array(stored.secretKey) : null;
+        if (!sk) { setTgStatus({ connected: false, rostered: false, bot_username: null, chat_bound: false } as any); return; }
+        const r = await fetch(DO_BASE + '/tg-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: Array.from(sk).join(',') }) });
+        setTgStatus(await r.json());
+      } catch { /* leave null */ }
+    })();
+  }, []);
   const connectTg = async () => {
     setTgMsg(null);
     const stored = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
@@ -293,7 +303,9 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
     window.open(j.start_url, '_blank');
     // poll until the user taps /start
     const iv = setInterval(async () => {
-      const st = await (await fetch(DO_BASE + '/tg-status')).json();
+      const stored2 = (() => { try { return JSON.parse(localStorage.getItem('nostr_session_key') || 'null'); } catch { return null; } })();
+      const sk2 = stored2?.secretKey ? new Uint8Array(stored2.secretKey) : null;
+      const st = await (await fetch(DO_BASE + '/tg-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ secret: sk2 ? Array.from(sk2).join(',') : '' }) })).json();
       setTgStatus(st);
       if (st.chat_bound) { clearInterval(iv); setTgMsg(`✅ approvals will arrive in your Telegram via @${st.bot_username}`); }
     }, 3000);
@@ -519,7 +531,8 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         )}
       </div>
 
-      {/* ── Connect Telegram (BYO bot) ── */}
+      {/* ── Connect Telegram (BYO bot) — hidden from non-rostered visitors ── */}
+      {tgStatus && tgStatus.rostered !== false && (
       <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(148,163,184,0.25)' }}>
         <div style={{ color: '#9ca3af', marginBottom: 6 }}>📨 Telegram approvals — your own bot</div>
         {tgStatus?.connected ? (
@@ -553,6 +566,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         )}
         {tgMsg && <div style={{ color: '#9ca3af', marginTop: 6, fontSize: 11 }}>{tgMsg}</div>}
       </div>
+      )}
     </div>
   );
 }
