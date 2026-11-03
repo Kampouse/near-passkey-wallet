@@ -1282,6 +1282,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
             if (a.action === 'function_call') {
               // deposits flow through: the DAG builder encodes them and the
               // contract (owner-signed) pays them from the wallet's balance
+              const dep = a.deposit ?? '0';
               let argsObj: any = {};
               try { argsObj = JSON.parse(atob(a.args || 'e30=')); } catch { argsObj = {}; }
               return { type: 'FunctionCall', params: { methodName: a.function_name ?? a.method_name ?? '', args: argsObj, gas: Number(a.min_gas) || 30000000000000, deposit: dep } };
