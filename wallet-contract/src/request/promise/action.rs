@@ -33,6 +33,17 @@ impl PromiseAction {
         }
     }
 
+    /// The called method for FunctionCall actions (value-scan uses this:
+    /// money-shaped methods are value even at zero deposit).
+    pub fn method_name(&self) -> Option<&str> {
+        match self {
+            Self::FunctionCall(FunctionCallAction { function_name, .. }) => {
+                Some(function_name.as_str())
+            }
+            _ => None,
+        }
+    }
+
     pub const fn estimate_gas(&self) -> Gas {
         match self {
             Self::FunctionCall(FunctionCallAction { min_gas, .. }) => *min_gas,

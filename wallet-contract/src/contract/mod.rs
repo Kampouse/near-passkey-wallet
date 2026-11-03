@@ -178,10 +178,37 @@ impl Contract {
         // function calls. Transfers and attached deposits must go through
         // the passkey-signed path (execute_signed), so a compromised
         // machine key structurally cannot move value.
+        //
+        // Deposit-based scanning alone is NOT sufficient: NEP-141 transfers
+        // carry the amount in ARGS and only 1 yocto (or, on non-compliant
+        // tokens, even 0) attached — proven live 2026-11-03 (tokx moved via
+        // a zero-deposit ft_transfer through tier-1). So money-shaped
+        // METHODS are value regardless of deposit: any token transfer or
+        // escrow-style withdraw must take the passkey path.
         {
             use crate::request::{PromiseAction, PromiseDAG, PromiseSingle};
+            /// Methods that move/claim value even at zero deposit.
+            const MONEY_METHODS: &[&str] = &[
+                "ft_transfer",
+                "ft_transfer_call",
+                "withdraw",
+                "near_withdraw",
+                "ft_withdraw",
+                "unwrap",
+                "claim",
+            ];
+            fn is_money_call(a: &PromiseAction) -> bool {
+                if let Some(name) = a.method_name() {
+                    let n = name.to_ascii_lowercase();
+                    MONEY_METHODS.iter().any(|m| n == *m)
+                } else {
+                    false
+                }
+            }
             fn has_value(actions: &[PromiseAction]) -> bool {
-                actions.iter().any(|a| a.deposit() > near_sdk::NearToken::from_near(0))
+                actions
+                    .iter()
+                    .any(|a| a.deposit() > near_sdk::NearToken::from_near(0) || is_money_call(a))
             }
             fn dag_has_value(dag: &PromiseDAG) -> bool {
                 dag.after.iter().any(dag_has_value)
