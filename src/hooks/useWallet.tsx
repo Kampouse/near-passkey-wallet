@@ -1273,10 +1273,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
               return { type: 'Transfer', params: { amount: a.amount ?? a.deposit ?? '0' } };
             }
             if (a.action === 'function_call') {
-              const dep = a.deposit ?? '0';
-              if (dep !== '0' && !/^0+$/.test(dep)) {
-                throw new Error('function_call with attached deposit needs a session key (not supported via passkey path yet)');
-              }
+              // deposits flow through: the DAG builder encodes them and the
+              // contract (owner-signed) pays them from the wallet's balance
               let argsObj: any = {};
               try { argsObj = JSON.parse(atob(a.args || 'e30=')); } catch { argsObj = {}; }
               return { type: 'FunctionCall', params: { methodName: a.function_name, args: argsObj, gas: Number(a.min_gas) || 30000000000000 } };
