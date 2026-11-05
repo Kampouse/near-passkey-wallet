@@ -231,6 +231,23 @@ export default {
 
     if (url.pathname === '/health') return jsonRes({ ok: true });
 
+    // ── Signing endpoints require the deploy secret ────────
+    // These endpoints fire FULL-ACCESS-key transactions on every wallet
+    // account. No public deploy surface, ever. GET/health stays open.
+    const SIGNING_PATHS = new Set([
+      '/upgrade-wallet',
+      '/deploy-wallet',
+      '/deploy-global-contract',
+    ]);
+    if (SIGNING_PATHS.has(url.pathname)) {
+      const expected = env.DEPLOY_TOKEN || '';
+      const got = (request.headers.get('authorization') || '').replace(/^Bearer\s+/i, '');
+      if (!expected || got.length !== expected.length || got !== expected) {
+        return jsonRes({ error: 'unauthorized' }, 401);
+      }
+    }
+
+
     // Debug: return the tx hex without sending
     if (url.pathname === '/debug-tx' && request.method === 'POST') {
       try {
