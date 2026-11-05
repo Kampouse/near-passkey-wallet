@@ -10,6 +10,7 @@ use near_sdk::{AccountId, AccountIdRef, FunctionError, env, near};
 
 use crate::{
     Actor, Error, Request, RequestMessage, Result, SessionKey, Wallet, WalletEvent, WalletOp,
+    mandate::{Mandate, Spend},
     signature::SigningStandard,
 };
 
@@ -75,6 +76,23 @@ impl Wallet for Contract {
 
     fn w_backup_key(&self) -> Option<String> {
         self.backup_key.as_ref().map(|pk| pk.to_string())
+    }
+}
+
+/// Mandate observability: the agent's standing allowance and its spend
+/// ledger. Clients should read these, not scrape events.
+#[near]
+impl Contract {
+    /// The spending mandate for a session key (None = all value requires
+    /// the passkey path).
+    pub fn w_mandate(&self, session_key_id: String) -> Option<Mandate> {
+        self.mandates.get(&session_key_id).cloned()
+    }
+
+    /// What this agent has actually moved within its current window
+    /// (third-party outbound only; returns-to-owner are logged but uncapped).
+    pub fn w_agent_spend(&self, session_key_id: String) -> Option<Spend> {
+        self.mandate_spend.get(&session_key_id).cloned()
     }
 }
 
@@ -173,51 +191,25 @@ impl Contract {
             return Err(Error::InvalidSignerId(msg.signer_id));
         }
 
-        // 2.5 VALUE REQUIRES THE OWNER. Session execution (machine keys:
+        // 2.5 VALUE THROUGH THE MANDATE. Session execution (machine keys:
         // cloud DO, any agent-originated key) may only run zero-deposit
-        // function calls. Transfers and attached deposits must go through
-        // the passkey-signed path (execute_signed), so a compromised
-        // machine key structurally cannot move value.
+        // function calls — UNLESS the owner granted this session a mandate.
         //
         // Deposit-based scanning alone is NOT sufficient: NEP-141 transfers
         // carry the amount in ARGS and only 1 yocto (or, on non-compliant
         // tokens, even 0) attached — proven live 2026-11-03 (tokx moved via
         // a zero-deposit ft_transfer through tier-1). So money-shaped
-        // METHODS are value regardless of deposit: any token transfer or
-        // escrow-style withdraw must take the passkey path.
-        {
-            use crate::request::{PromiseAction, PromiseDAG, PromiseSingle};
-            /// Methods that move/claim value even at zero deposit.
-            const MONEY_METHODS: &[&str] = &[
-                "ft_transfer",
-                "ft_transfer_call",
-                "withdraw",
-                "near_withdraw",
-                "ft_withdraw",
-                "unwrap",
-                "claim",
-            ];
-            fn is_money_call(a: &PromiseAction) -> bool {
-                if let Some(name) = a.method_name() {
-                    let n = name.to_ascii_lowercase();
-                    MONEY_METHODS.iter().any(|m| n == *m)
-                } else {
-                    false
-                }
-            }
-            fn has_value(actions: &[PromiseAction]) -> bool {
-                actions
-                    .iter()
-                    .any(|a| a.deposit() > near_sdk::NearToken::from_near(0) || is_money_call(a))
-            }
-            fn dag_has_value(dag: &PromiseDAG) -> bool {
-                dag.after.iter().any(dag_has_value)
-                    || dag.then.iter().any(|ps: &PromiseSingle| has_value(&ps.actions))
-            }
-            if dag_has_value(&msg.request.out) {
-                return Err(Error::ValueRequiresOwner);
-            }
-        }
+        // METHODS are value regardless of deposit.
+        //
+        // With a mandate, value moves are enforced by DIRECTION + LEDGER:
+        //   • receiver == this wallet  → return-home: always allowed, logged
+        //     (selling a mooning bag home must never be blocked)
+        //   • third-party outbound → the contract must be allowlisted, the
+        //     amount must be parseable, and the window cap must hold
+        //   • unknown/unparseable value → deny (fail-closed, passkey path)
+        // No mandate → same as before: every value action requires the
+        // passkey path (ValueRequiresOwner).
+        self.enforce_mandate(session_key_id, &msg.request.out)?;
 
         // 3. Commit nonce (reuse existing replay protection)
         self.nonces.commit(msg.nonce, msg.created_at, msg.timeout)?;
@@ -257,7 +249,9 @@ impl Contract {
                 | WalletOp::RevokeAllSessions
                 | WalletOp::SetSignatureMode { .. }
                 | WalletOp::SetBackupKey { .. }
-                | WalletOp::RemoveBackupKey => {
+                | WalletOp::RemoveBackupKey
+                // a session must never set its own mandate
+                | WalletOp::SetMandate { .. } => {
                     return Err(Error::SessionOpNotAllowed(op.clone()));
                 }
             }
@@ -345,6 +339,43 @@ impl Contract {
                     _ => return Err(Error::SessionOpNotAllowed(WalletOp::RemoveBackupKey)),
                 }
                 self.remove_backup_key(actor)
+            }
+
+            WalletOp::SetMandate {
+                session_key_id,
+                mandate,
+            } => {
+                // Only SignedRequest (passkey path) can set standing allowances
+                match &actor {
+                    Actor::SignedRequest(_) => {}
+                    _ => return Err(Error::SessionOpNotAllowed(WalletOp::SetMandate {
+                        session_key_id: session_key_id.clone(),
+                        mandate: mandate.clone(),
+                    })),
+                }
+                if let Some(m) = &mandate {
+                    if m.window_secs == 0 {
+                        env::panic_str("mandate: window_secs must be > 0");
+                    }
+                }
+                let enabled = mandate.as_ref().map(|m| m.enabled).unwrap_or(false);
+                match mandate {
+                    Some(m) => {
+                        self.mandates.insert(session_key_id.clone(), m);
+                    }
+                    None => {
+                        self.mandates.remove(&session_key_id);
+                        // clearing the mandate clears its ledger too
+                        self.mandate_spend.remove(&session_key_id);
+                    }
+                }
+                WalletEvent::MandateSet {
+                    session_key_id: session_key_id.clone(),
+                    enabled,
+                    by: actor,
+                }
+                .emit();
+                Ok(())
             }
 
             WalletOp::Custom { .. } => env::panic_str("custom ops are not supported"),
@@ -563,3 +594,297 @@ fn decode_base58(s: &str) -> Option<Vec<u8>> {
     bs58::decode(s).into_vec().ok()
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────
+// AGENT MANDATE: standing allowance + spend ledger (§2.5 engine).
+// Sim (off-chain) knows what a call WILL move; this is the on-chain
+// enforcement of what a session MAY move: direction, allowlist, caps.
+// Fail-closed everywhere: unknown contract, unparseable amount, missing
+// cap, no mandate → the passkey path is required.
+// ─────────────────────────────────────────────────────────────────────────
+impl Contract {
+    /// Walk the promise DAG and enforce the session's mandate on every
+    /// value action. Records spend into the window ledger + emits
+    /// AgentValueMoved events (the on-chain "what it has moved" ledger).
+    pub(crate) fn enforce_mandate(
+        &mut self,
+        session_key_id: &str,
+        dag: &crate::request::PromiseDAG,
+    ) -> Result<()> {
+        use crate::request::{PromiseAction, PromiseDAG, PromiseSingle};
+
+        const MONEY_METHODS: &[&str] = &[
+            "ft_transfer",
+            "ft_transfer_call",
+            "withdraw",
+            "near_withdraw",
+            "ft_withdraw",
+            "unwrap",
+            "claim",
+        ];
+
+        let has_mandate = self
+            .mandates
+            .get(session_key_id)
+            .map(|m| m.enabled)
+            .unwrap_or(false);
+
+        // quick exit: nothing valuable anywhere → nothing to enforce
+        fn is_money(a: &PromiseAction) -> bool {
+            match a.method_name() {
+                Some(n) => MONEY_METHODS.contains(&n.to_ascii_lowercase().as_str()),
+                None => false,
+            }
+        }
+        fn has_value(actions: &[PromiseAction]) -> bool {
+            actions
+                .iter()
+                .any(|a| a.deposit() > near_sdk::NearToken::from_near(0) || is_money(a))
+        }
+        fn dag_has_value(d: &PromiseDAG) -> bool {
+            d.after.iter().any(dag_has_value)
+                || d.then.iter().any(|ps: &PromiseSingle| has_value(&ps.actions))
+        }
+        if !dag_has_value(dag) {
+            return Ok(());
+        }
+
+        // value present: a mandate is REQUIRED (fail-closed, old behavior)
+        if !has_mandate {
+            return Err(Error::ValueRequiresOwner);
+        }
+
+        let wallet = env::current_account_id();
+        let now = env::block_timestamp();
+
+        // walk every promise, enforcing per action
+        fn walk(
+            this: &mut Contract,
+            session_key_id: &str,
+            wallet: &near_sdk::AccountId,
+            now: u64,
+            d: &PromiseDAG,
+        ) -> Result<()> {
+            for ps in &d.then {
+                enforce_single(this, session_key_id, wallet, now, ps)?;
+            }
+            for sub in &d.after {
+                walk(this, session_key_id, wallet, now, sub)?;
+            }
+            Ok(())
+        }
+
+        #[allow(clippy::too_many_lines)]
+        fn enforce_single(
+            this: &mut Contract,
+            session_key_id: &str,
+            wallet: &near_sdk::AccountId,
+            now: u64,
+            ps: &PromiseSingle,
+        ) -> Result<()> {
+            for action in &ps.actions {
+                match action {
+                    // Plain NEAR transfer: recipient is the promise receiver.
+                    PromiseAction::Transfer(t) => {
+                        if t.amount == near_sdk::NearToken::from_near(0) {
+                            continue;
+                        }
+                        let to_owner = ps.receiver_id.as_str() == wallet.as_str();
+                        if to_owner {
+                            WalletEvent::AgentValueMoved {
+                                session_key_id: session_key_id.to_string(),
+                                token: None,
+                                amount: t.amount.as_yoctonear().to_string(),
+                                receiver: ps.receiver_id.to_string(),
+                                to_owner: true,
+                            }
+                            .emit();
+                            continue;
+                        }
+                        // third-party native outbound: cap + ledger
+                        let mut spend = this
+                            .mandate_spend
+                            .get(session_key_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        let mandate = this
+                            .mandates
+                            .get(session_key_id)
+                            .cloned()
+                            .unwrap_or_else(|| unreachable!("checked above"));
+                        spend.roll_window(now, mandate.window_secs);
+                        let new_native = spend
+                            .native
+                            .checked_add(t.amount.as_yoctonear())
+                            .ok_or(Error::MandateCapExceeded("native".to_string()))?;
+                        if new_native > mandate.cap_native {
+                            return Err(Error::MandateCapExceeded("native".to_string()));
+                        }
+                        spend.native = new_native;
+                        this.mandate_spend
+                            .insert(session_key_id.to_string(), spend);
+                        WalletEvent::AgentValueMoved {
+                            session_key_id: session_key_id.to_string(),
+                            token: None,
+                            amount: t.amount.as_yoctonear().to_string(),
+                            receiver: ps.receiver_id.to_string(),
+                            to_owner: false,
+                        }
+                        .emit();
+                    }
+                    PromiseAction::FunctionCall(fc) => {
+                        let name = fc.function_name.to_ascii_lowercase();
+                        let money = MONEY_METHODS.contains(&name.as_str());
+                        // deposits on non-money calls count as native outbound
+                        // (value attached to a call can be lost/swallowed)
+                        if !money && fc.deposit == near_sdk::NearToken::from_near(0) {
+                            continue;
+                        }
+
+                        // NEP-141 transfer: amount + recipient live in args
+                        let parsed = if name == "ft_transfer" || name == "ft_transfer_call" {
+                            parse_ft_transfer_args(&fc.args)
+                        } else {
+                            None
+                        };
+
+                        let (recipient, amount, is_native_value) = match (&parsed, money) {
+                            // ft_transfer family: amount from args, 1-yocto
+                            // deposit is protocol noise, not value
+                            (Some(p), _) => (p.receiver.clone(), p.amount, false),
+                            // unknown money method (withdraw/unwrap/claim…):
+                            // direction/amount unknowable → fail-closed
+                            (None, true) => {
+                                return Err(Error::MandateAmountUnparseable);
+                            }
+                            // non-money call with deposit: native value out
+                            (None, false) => {
+                                (ps.receiver_id.clone(), fc.deposit.as_yoctonear(), true)
+                            }
+                        };
+
+                        let to_owner = recipient.as_str() == wallet.as_str();
+                        if to_owner {
+                            // return-home: uncapped, logged
+                            WalletEvent::AgentValueMoved {
+                                session_key_id: session_key_id.to_string(),
+                                token: if is_native_value {
+                                    None
+                                } else {
+                                    Some(ps.receiver_id.to_string())
+                                },
+                                amount: amount.to_string(),
+                                receiver: recipient.to_string(),
+                                to_owner: true,
+                            }
+                            .emit();
+                            continue;
+                        }
+
+                        // third-party outbound
+                        let mandate = this
+                            .mandates
+                            .get(session_key_id)
+                            .cloned()
+                            .unwrap_or_else(|| unreachable!("checked above"));
+                        if !mandate.allowed_contracts.contains(&ps.receiver_id) {
+                            return Err(Error::MandateContractNotAllowed(
+                                ps.receiver_id.clone(),
+                            ));
+                        }
+                        let mut spend = this
+                            .mandate_spend
+                            .get(session_key_id)
+                            .cloned()
+                            .unwrap_or_default();
+                        spend.roll_window(now, mandate.window_secs);
+                        if is_native_value {
+                            let new_native = spend
+                                .native
+                                .checked_add(amount)
+                                .ok_or(Error::MandateCapExceeded("native".to_string()))?;
+                            if new_native > mandate.cap_native {
+                                return Err(Error::MandateCapExceeded("native".to_string()));
+                            }
+                            spend.native = new_native;
+                            this.mandate_spend
+                                .insert(session_key_id.to_string(), spend);
+                            WalletEvent::AgentValueMoved {
+                                session_key_id: session_key_id.to_string(),
+                                token: None,
+                                amount: amount.to_string(),
+                                receiver: recipient.to_string(),
+                                to_owner: false,
+                            }
+                            .emit();
+                        } else {
+                            // token outbound: per-token cap, token = the
+                            // contract being called
+                            let cap = mandate
+                                .cap_tokens
+                                .get(&ps.receiver_id)
+                                .copied()
+                                .unwrap_or(0);
+                            let new_amt = spend
+                                .tokens
+                                .get(&ps.receiver_id)
+                                .copied()
+                                .unwrap_or(0)
+                                .checked_add(amount)
+                                .ok_or(Error::MandateCapExceeded(
+                                    ps.receiver_id.to_string(),
+                                ))?;
+                            if new_amt > cap {
+                                return Err(Error::MandateCapExceeded(
+                                    ps.receiver_id.to_string(),
+                                ));
+                            }
+                            spend.tokens.insert(ps.receiver_id.clone(), new_amt);
+                            this.mandate_spend
+                                .insert(session_key_id.to_string(), spend);
+                            WalletEvent::AgentValueMoved {
+                                session_key_id: session_key_id.to_string(),
+                                token: Some(ps.receiver_id.to_string()),
+                                amount: amount.to_string(),
+                                receiver: recipient.to_string(),
+                                to_owner: false,
+                            }
+                            .emit();
+                        }
+                    }
+                    PromiseAction::StateInit(_) => {
+                        // account creation + deploy: no movable value beyond
+                        // its deposit, which the SDK charges via the promise
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        walk(self, session_key_id, &wallet, now, dag)
+    }
+}
+
+/// NEP-141 ft_transfer / ft_transfer_call args: {receiver_id, amount, msg?}
+pub(crate) struct ParsedFtTransfer {
+    pub(crate) receiver: near_sdk::AccountId,
+    pub(crate) amount: u128,
+}
+
+pub(crate) fn parse_ft_transfer_args(args: &[u8]) -> Option<ParsedFtTransfer> {
+    let v: near_sdk::serde_json::Value = near_sdk::serde_json::from_slice(args).ok()?;
+    let receiver: near_sdk::AccountId =
+        v.get("receiver_id")?.as_str()?.parse().ok()?;
+    let amount_str = v.get("amount")?.as_str()?;
+    // raw decimal digits; commas/whitespace normalized away
+    // (human_num comma-grouping is a known format — strip, don't reject)
+    let normalized: String = amount_str
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && *c != ',')
+        .collect();
+    if normalized.is_empty() || !normalized.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let amount = normalized.parse::<u128>().ok()?;
+    Some(ParsedFtTransfer { receiver, amount })
+}

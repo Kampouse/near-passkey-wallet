@@ -10,7 +10,7 @@ use near_sdk::{
     state_init::{StateInit, StateInitV1},
 };
 
-use crate::Nonces;
+use crate::{Nonces, mandate::{Mandate, Spend}};
 
 pub const STATE_KEY: &[u8] = b"";
 
@@ -90,6 +90,54 @@ pub struct State<PubKey> {
         deserialize_with = "deserialize_session_keys",
     )]
     pub session_keys: BTreeMap<String, SessionKey>,
+
+    /// Agent spending mandates per session key.
+    /// Migrated from old state: defaults to empty if missing.
+    #[borsh(
+        serialize_with = "serialize_mandates",
+        deserialize_with = "deserialize_mandates",
+    )]
+    pub mandates: BTreeMap<String, Mandate>,
+
+    /// What each agent has actually moved within its current window.
+    /// Migrated from old state: defaults to empty if missing.
+    #[borsh(
+        serialize_with = "serialize_mandate_spend",
+        deserialize_with = "deserialize_mandate_spend",
+    )]
+    pub mandate_spend: BTreeMap<String, Spend>,
+}
+
+fn serialize_mandates<W: near_sdk::borsh::io::Write>(
+    map: &BTreeMap<String, Mandate>,
+    writer: &mut W,
+) -> near_sdk::borsh::io::Result<()> {
+    near_sdk::borsh::BorshSerialize::serialize(map, writer)
+}
+
+fn deserialize_mandates<R: near_sdk::borsh::io::Read>(
+    reader: &mut R,
+) -> near_sdk::borsh::io::Result<BTreeMap<String, Mandate>> {
+    match near_sdk::borsh::BorshDeserialize::deserialize_reader(reader) {
+        Ok(map) => Ok(map),
+        Err(_) => Ok(BTreeMap::new()),
+    }
+}
+
+fn serialize_mandate_spend<W: near_sdk::borsh::io::Write>(
+    map: &BTreeMap<String, Spend>,
+    writer: &mut W,
+) -> near_sdk::borsh::io::Result<()> {
+    near_sdk::borsh::BorshSerialize::serialize(map, writer)
+}
+
+fn deserialize_mandate_spend<R: near_sdk::borsh::io::Read>(
+    reader: &mut R,
+) -> near_sdk::borsh::io::Result<BTreeMap<String, Spend>> {
+    match near_sdk::borsh::BorshDeserialize::deserialize_reader(reader) {
+        Ok(map) => Ok(map),
+        Err(_) => Ok(BTreeMap::new()),
+    }
 }
 
 fn serialize_session_keys<W: near_sdk::borsh::io::Write>(
@@ -192,6 +240,8 @@ impl<PubKey> State<PubKey> {
             nonces: Nonces::new(DEFAULT_TIMEOUT),
             extensions: BTreeSet::new(),
             session_keys: BTreeMap::new(),
+            mandates: BTreeMap::new(),
+            mandate_spend: BTreeMap::new(),
         }
     }
 

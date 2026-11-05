@@ -3,8 +3,9 @@
 #[cfg(any(feature = "arbitrary", test))]
 mod arbitrary;
 #[cfg(feature = "contract")]
-mod contract;
+pub mod contract;
 mod error;
+pub mod mandate;
 mod events;
 mod nonces;
 mod request;

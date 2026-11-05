@@ -87,6 +87,31 @@ pub enum WalletEvent<'a> {
         /// Actor of the corresponding request
         by: Actor<'a>,
     },
+
+    /// A session's spending mandate was set or cleared.
+    #[event_version("1.0.0")]
+    MandateSet {
+        session_key_id: String,
+        /// `false` = mandate cleared (all value requires passkey again)
+        enabled: bool,
+        /// Actor of the corresponding request
+        by: Actor<'a>,
+    },
+
+    /// An agent session moved value within (or tried to exceed) its mandate.
+    /// The spend ledger, on-chain: source of truth for "what it has moved".
+    #[event_version("1.0.0")]
+    AgentValueMoved {
+        session_key_id: String,
+        /// Token contract (None = native NEAR transfer)
+        token: Option<String>,
+        /// Amount in smallest unit (decimal string)
+        amount: String,
+        /// Where the value went
+        receiver: String,
+        /// true = went back to this wallet (return-home, uncapped)
+        to_owner: bool,
+    },
 }
 
 /// Actor of the request

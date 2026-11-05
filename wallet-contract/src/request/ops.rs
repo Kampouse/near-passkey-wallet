@@ -41,6 +41,14 @@ pub enum WalletOp {
     /// Requires passkey authentication.
     RemoveBackupKey = 7,
 
+    /// Set (or clear with `None`) the spending mandate for a session key:
+    /// allowed contracts + per-window caps. The owner's standing "ok" —
+    /// how much the agent may move. Requires passkey authentication.
+    SetMandate {
+        session_key_id: String,
+        mandate: Option<crate::mandate::Mandate>,
+    } = 8,
+
     /// Custom op for third-party implementations.
     Custom {
         #[cfg_attr(

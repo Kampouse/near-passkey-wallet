@@ -11,6 +11,12 @@ pub enum Error {
     /// and attached deposits require the passkey-signed path.
     #[error("value actions require the passkey-signed path")]
     ValueRequiresOwner,
+    #[error("mandate: contract '{0}' is not allowed for this session")]
+    MandateContractNotAllowed(AccountId),
+    #[error("mandate: cap exceeded for '{0}'")]
+    MandateCapExceeded(String),
+    #[error("mandate: value amount unparseable — passkey path required")]
+    MandateAmountUnparseable,
     #[error("already executed")]
     AlreadyExecuted,
 
