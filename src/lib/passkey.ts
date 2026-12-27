@@ -1,5 +1,7 @@
 import type { PasskeyCredential, PasskeySignature } from './types.js';
 
+export { compressSec1 } from './nep667.js';
+
 const PASSKEY_RP_NAME = 'Passkey Wallet';
 
 /**
@@ -23,8 +25,8 @@ export async function createPasskey(accountId: string): Promise<PasskeyCredentia
         displayName: accountId,
       },
       pubKeyCredParams: [
-        { type: 'public-key', alg: -8 },   // Ed25519
-        { type: 'public-key', alg: -7 },    // P-256 (fallback)
+        { type: 'public-key', alg: -7 },   // P-256 — the wallet contract verifies ES256 only
+        { type: 'public-key', alg: -8 },   // Ed25519 (fallback, unused by the contract)
       ],
       authenticatorSelection: {
         authenticatorAttachment: 'platform',
@@ -49,8 +51,9 @@ export async function createPasskey(accountId: string): Promise<PasskeyCredentia
 }
 
 /**
- * Sign a challenge with the passkey.
- * The challenge is SHA256("NEAR_WALLET_CONTRACT/V1" + borsh(RequestMessage))
+ * Sign a wallet request with the passkey (owner lane).
+ * The challenge must be requestChallenge(signedRequest) = sha256(signed request bytes)
+ * — the contract re-digests exactly that (src/lib/nep667.ts).
  */
 export async function signWithPasskey(
   credentialRawId: Uint8Array,

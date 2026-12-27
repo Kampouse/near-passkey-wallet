@@ -1,0 +1,366 @@
+/**
+ * NEP-667 external-call client for the ecc wallet contract.
+ *
+ * Ports the proven Python client (~/dev/passkey-wallet/client.py, wallet v3 commit fd44217).
+ * Every layout here is byte-verified against golden vectors captured from the Python client —
+ * see scripts/test-nep667.mjs, which also runs live testnet dry-runs.
+ *
+ * Wire (verified against near-kit 2.15 wire.py):
+ *   signed request : u8 version=1, u8 role(0=owner,1=agent), str chain, str contract,
+ *                    u64 nonce, u64 expiry_height, str receiver, vec actions
+ *   action         : tag u8 — 0 transfer(u128), 1 function_call(str,vec,u128,u64),
+ *                    2 delete_account(str), 3 add_credential(vec), 4 remove_credential(vec)
+ *   payload        : vec(signed) || vec(auth_data) || vec(client_data) || sig[64] || agent_sig[64]
+ *   external call  : u8 0xFF, u8 0x00, str contract_id, vec(payload), Option<state_init>
+ *   state init     : u8 0x52, u32 1, u8 1, u8 0, 32B code hash, u32 count,
+ *                    entries (u32 klen, key, u32 vlen, value — ascending key order),
+ *                    u32 access_keys=0, u128 deposit=0
+ *   wallet id      : "0u" + crockford_b32(sha3_256(state_init_bytes))  (NEP-655)
+ *
+ * Submission is RPC send_tx with external_call_base64 — unsigned, no nonce.
+ * NEVER auto-retry a timed-out external call: replaying one can execute it twice.
+ */
+import { sha3_256 } from '@noble/hashes/sha3.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import nacl from 'tweetnacl';
+import bs58 from 'bs58';
+
+export const NETWORK = 'testnet';
+export const RPC_URL = 'https://rpc.testnet.fastnear.com';
+export const WALLET_CODE_HASH = '560c6569f1b3a275e9cd70feaba83acdc060faa2370e041d1642bd6c49e8dce9';
+export const REQUEST_VERSION = 1;
+
+export const Role = { Owner: 0, Agent: 1 } as const;
+export type Role = (typeof Role)[keyof typeof Role];
+
+export type Action =
+  | { kind: 'transfer'; deposit: bigint }
+  | { kind: 'function_call'; receiver: string; method: string; args: Uint8Array; deposit: bigint; gas: bigint }
+  | { kind: 'delete_account'; receiver: string; beneficiary: string }
+  | { kind: 'add_credential'; receiver: string; sec1: Uint8Array }
+  | { kind: 'remove_credential'; receiver: string; sec1: Uint8Array };
+
+export interface Request {
+  role: Role;
+  chainId: string;
+  contractId: string;
+  nonce: bigint;
+  expiryHeight: bigint;
+  receiverId: string;
+  actions: Action[];
+}
+
+export interface PasskeyAssertion {
+  authenticatorData: Uint8Array;
+  clientDataJSON: string;
+  signature: Uint8Array;
+}
+
+// --- borsh primitives ---------------------------------------------------------
+
+class Buf {
+  readonly bytes: number[] = [];
+  u8(v: number) { this.bytes.push(v & 0xff); }
+  u32(v: number) { for (let i = 0; i < 4; i++) this.bytes.push((v >>> (8 * i)) & 0xff); }
+  u64(v: bigint) { for (let i = 0; i < 8; i++) this.bytes.push(Number((v >> BigInt(8 * i)) & 0xffn)); }
+  u128(v: bigint) { for (let i = 0; i < 16; i++) this.bytes.push(Number((v >> BigInt(8 * i)) & 0xffn)); }
+  vec(b: Uint8Array) { this.u32(b.length); this.bytes.push(...b); }
+  str(s: string) { this.vec(new TextEncoder().encode(s)); }
+}
+
+export function encodeRequest(req: Request): Uint8Array {
+  const b = new Buf();
+  b.u8(REQUEST_VERSION);
+  b.u8(req.role);
+  b.str(req.chainId);
+  b.str(req.contractId);
+  b.u64(req.nonce);
+  b.u64(req.expiryHeight);
+  b.str(req.receiverId);
+  b.u32(req.actions.length);
+  for (const a of req.actions) {
+    switch (a.kind) {
+      case 'transfer':
+        b.u8(0); b.u128(a.deposit);
+        break;
+      case 'function_call':
+        b.u8(1); b.str(a.method); b.vec(a.args); b.u128(a.deposit); b.u64(a.gas);
+        break;
+      case 'delete_account':
+        b.u8(2); b.str(a.beneficiary);
+        break;
+      case 'add_credential':
+        b.u8(3); b.vec(a.sec1);
+        break;
+      case 'remove_credential':
+        b.u8(4); b.vec(a.sec1);
+        break;
+    }
+  }
+  return new Uint8Array(b.bytes);
+}
+
+export function encodePayload(
+  signed: Uint8Array,
+  opts: { authData?: Uint8Array; clientDataJSON?: string; sig?: Uint8Array; agentSig?: Uint8Array } = {},
+): Uint8Array {
+  const { authData = new Uint8Array(0), clientDataJSON = '', sig = new Uint8Array(64), agentSig = new Uint8Array(64) } = opts;
+  if (sig.length !== 64) throw new Error(`owner signature must be 64 bytes, got ${sig.length}`);
+  if (agentSig.length !== 64) throw new Error(`agent signature must be 64 bytes, got ${agentSig.length}`);
+  const b = new Buf();
+  b.vec(signed);
+  b.vec(authData);
+  b.vec(new TextEncoder().encode(clientDataJSON));
+  b.bytes.push(...sig, ...agentSig);
+  return new Uint8Array(b.bytes);
+}
+
+export function encodeExternalCall(contractId: string, payload: Uint8Array, stateInit?: Uint8Array): Uint8Array {
+  const b = new Buf();
+  b.u8(0xff); b.u8(0x00);
+  b.str(contractId);
+  b.vec(payload);
+  if (stateInit) { b.u8(1); b.vec(stateInit); } else { b.u8(0); }
+  return new Uint8Array(b.bytes);
+}
+
+// --- state init + wallet id ---------------------------------------------------
+
+function cmpBytes(a: Uint8Array, b: Uint8Array): number {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  return a.length - b.length;
+}
+
+/**
+ * NEP-655 state-init wire bytes — the input to both sha3_256 wallet-id derivation and the
+ * external call's Option<state_init> field. Byte-identical to near-kit's
+ * `universal_state_init(...).state_init`. Entries must use ascending keys.
+ */
+export function encodeStateInit(codeHash: Uint8Array, entries: Array<[Uint8Array, Uint8Array]>): Uint8Array {
+  if (codeHash.length !== 32) throw new Error('code hash must be 32 bytes');
+  const sorted = [...entries].sort((a, b) => cmpBytes(a[0], b[0]));
+  const b = new Buf();
+  b.u8(0); // version
+  b.u8(1); b.u8(0); // Option<GlobalContractId::CodeHash>
+  b.bytes.push(...codeHash);
+  b.u32(sorted.length);
+  for (const [k, v] of sorted) { b.u32(k.length); b.bytes.push(...k); b.u32(v.length); b.bytes.push(...v); }
+  b.u32(0); // access_keys
+  return new Uint8Array(b.bytes);
+}
+
+const CROCKFORD = '0123456789abcdefghjkmnpqrstvwxyz';
+
+/** NEP-655 wallet id: "0u" + 52 crockford-b32 chars of sha3_256(state-init bytes). */
+export function deriveUniversalAccountId(stateInit: Uint8Array): string {
+  const digest = sha3_256(stateInit);
+  const out: string[] = [];
+  let acc = 0n, nbits = 0;
+  for (const byte of digest) {
+    acc = (acc << 8n) | BigInt(byte);
+    nbits += 8;
+    while (nbits >= 5) { out.push(CROCKFORD[Number((acc >> BigInt(nbits - 5)) & 0x1fn)]); nbits -= 5; }
+  }
+  out.push(CROCKFORD[Number((acc << 4n) & 0x1fn)]); // 256 bits = 51*5 + 1: last symbol keeps the top bit
+  return '0u' + out.join('');
+}
+
+export function sha256Bytes(...parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const all = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) { all.set(p, off); off += p.length; }
+  return sha256(all);
+}
+
+/** WebAuthn request challenge: sha256 of the signed request bytes (the contract's rule). */
+export function requestChallenge(signed: Uint8Array): Uint8Array {
+  return sha256Bytes(signed);
+}
+
+/**
+ * Compressed SEC1 P-256 key from WebAuthn's `response.getPublicKey()` (SPKI DER, 91 bytes
+ * for P-256). The contract stores exactly these 33 bytes.
+ */
+export function compressSec1(spki: Uint8Array): Uint8Array {
+  if (spki.length === 91 && spki[spki.length - 65] === 0x04) {
+    const p = spki.subarray(spki.length - 65);
+    const out = new Uint8Array(33);
+    out[0] = p[64] & 1 ? 0x03 : 0x02;
+    out.set(p.subarray(1, 33), 1);
+    return out;
+  }
+  // Some platforms return the raw uncompressed point (0x04 || X || Y).
+  if (spki.length === 65 && spki[0] === 0x04) {
+    const out = new Uint8Array(33);
+    out[0] = spki[64] & 1 ? 0x03 : 0x02;
+    out.set(spki.subarray(1, 33), 1);
+    return out;
+  }
+  throw new Error(`unsupported public key encoding (${spki.length} bytes, not P-256 SPKI/SEC1)`);
+}
+
+// --- enrollment ----------------------------------------------------------------
+
+export interface Enrollment {
+  ownerSec1: Uint8Array;
+  rpId: string;
+  origin: string;
+  agentPublicKey: Uint8Array; // 32B ed25519
+  agentDepositCap: bigint;
+  agentGasCap: bigint;
+  allowlist: string[];
+}
+
+export function buildEnrollmentEntries(e: Enrollment): Array<[Uint8Array, Uint8Array]> {
+  const enc = new TextEncoder();
+  const entries: Array<[Uint8Array, Uint8Array]> = [
+    [enc.encode('pk'), e.ownerSec1],
+    [enc.encode('rp'), sha256Bytes(enc.encode(e.rpId))],
+    [enc.encode('origin'), enc.encode(e.origin)],
+    [enc.encode('agent_pk'), e.agentPublicKey],
+    [enc.encode('agent_cap_deposit'), ((): Uint8Array => { const b = new Buf(); b.u128(e.agentDepositCap); return new Uint8Array(b.bytes); })()],
+    [enc.encode('agent_cap_gas'), ((): Uint8Array => { const b = new Buf(); b.u64(e.agentGasCap); return new Uint8Array(b.bytes); })()],
+  ];
+  for (const r of e.allowlist) entries.push([enc.encode('allow:' + r), new Uint8Array([0x31])]);
+  return entries;
+}
+
+// --- base64 (browser-safe: btoa/atob, no node Buffer) ---------------------------
+
+export function toBase64(u8: Uint8Array): string {
+  let s = '';
+  for (const byte of u8) s += String.fromCharCode(byte);
+  return btoa(s);
+}
+
+export function fromBase64(b64: string): Uint8Array {
+  return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+}
+
+// --- RPC -----------------------------------------------------------------------
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** fastnear rate-limits bursts; retry 429s like the Python client's robust(). */
+async function rpc<T = Record<string, unknown>>(method: string, params: unknown): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(RPC_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'nep667', method, params }),
+    });
+    const json = await res.json();
+    if (json.error) {
+      const msg = JSON.stringify(json.error);
+      const rateLimited = /rate limit|429/i.test(msg);
+      if (rateLimited && attempt < 3) { await sleep(10000 + attempt * 5000); continue; }
+      throw new RpcRefusal(stringifyError(json.error));
+    }
+    return json.result as T;
+  }
+}
+
+function stringifyError(e: unknown): string {
+  const text = typeof e === 'string' ? e : JSON.stringify(e);
+  const idx = text.lastIndexOf('panicked: ');
+  if (idx >= 0) {
+    let s = text.slice(idx + 10);
+    const cut = s.search(/["\\]/);
+    if (cut >= 0) s = s.slice(0, cut);
+    return 'REFUSED: ' + s;
+  }
+  return text;
+}
+
+export class RpcRefusal extends Error {}
+
+/** Submits an unsigned external call. No retries: replaying one could execute it twice. */
+export function sendExternalCall(contractId: string, payload: Uint8Array, stateInit?: Uint8Array): Promise<Record<string, unknown>> {
+  const wire = encodeExternalCall(contractId, payload, stateInit);
+  return rpc('send_tx', {
+    external_call_base64: toBase64(wire),
+    wait_until: 'EXECUTED_OPTIMISTIC',
+  });
+}
+
+/** View-call of __external_call: runs the checks with no effects. Refusals carry the panic text. */
+export async function dryrun(contractId: string, payload: Uint8Array): Promise<string> {
+  try {
+    await rpc('query', {
+      request_type: 'call_function',
+      account_id: contractId,
+      method_name: '__external_call',
+      args_base64: toBase64(payload),
+      finality: 'final',
+    });
+    return 'OK';
+  } catch (e) {
+    if (e instanceof RpcRefusal) return e.message;
+    throw e;
+  }
+}
+
+export async function viewJson(walletId: string, method: string, argsBase64 = toBase64(new TextEncoder().encode('{}'))): Promise<string> {
+  const res = await rpc<{ result: { result: number[] } }>('query', {
+    request_type: 'call_function',
+    account_id: walletId,
+    method_name: method,
+    args_base64: argsBase64,
+    finality: 'final',
+  });
+  return new TextDecoder().decode(new Uint8Array(res.result.result));
+}
+
+/** The wallet's nonce as JSON (decimal string, or null before the floor). */
+export function storedNonce(walletId: string): Promise<string | null> {
+  return viewJson(walletId, 'get_nonce').then((v) => (v.trim() === 'null' || v === '' ? null : JSON.parse(v)));
+}
+
+export async function blockHeight(): Promise<bigint> {
+  const res = await rpc<{ header: { height: number } }>('block', { finality: 'final' });
+  return BigInt(res.header.height);
+}
+
+/** Nonce above the stored floor and above this height — the same rule as the Python client. */
+export async function nextNonce(walletId: string): Promise<bigint> {
+  const stored = await storedNonce(walletId);
+  const height = await blockHeight();
+  const floor = (height + 1n) * 1_000_000n + 1n;
+  return stored ? (BigInt(stored) + 1n > floor ? BigInt(stored) + 1n : floor) : floor;
+}
+
+// --- lanes -----------------------------------------------------------------------
+
+/** Agent lane: ed25519 signature by the session key, then the policy checks the rest. */
+export function agentPayload(req: Request, agentSecretKey: Uint8Array): { signed: Uint8Array; payload: Uint8Array } {
+  const signed = encodeRequest(req);
+  const sig = nacl.sign.detached(signed, agentSecretKey);
+  return { signed, payload: encodePayload(signed, { agentSig: sig }) };
+}
+
+/**
+ * Owner lane: assemble the payload from a WebAuthn assertion. The challenge passed to
+ * navigator.credentials.get must be requestChallenge(signed).
+ */
+export function ownerPayload(
+  req: Request,
+  assertion: PasskeyAssertion,
+): { signed: Uint8Array; payload: Uint8Array } {
+  const signed = encodeRequest(req);
+  const payload = encodePayload(signed, {
+    authData: assertion.authenticatorData,
+    clientDataJSON: assertion.clientDataJSON,
+    sig: assertion.signature,
+  });
+  return { signed, payload };
+}
+
+/** base58 ed25519 secret key ("ed25519:…") → raw 32-byte seed for tweetnacl. */
+export function parseEd25519Secret(key: string): Uint8Array {
+  const raw = key.startsWith('ed25519:') ? key.slice(8) : key;
+  return bs58.decode(raw);
+}
+
+export { bs58 };
