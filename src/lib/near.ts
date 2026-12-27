@@ -1,4 +1,5 @@
 import { NEAR_RPC, RELAY_URL } from './constants.js';
+import { ACCOUNT_SUFFIX } from './nep667.js';
 
 // ─── NEAR RPC ───────────────────────────────────────────
 
@@ -29,7 +30,7 @@ export async function nearView(
 // ─── Wallet Creation ────────────────────────────────────
 
 /**
- * Create a root account wallet (e.g. "alice.testnet").
+ * Create a root account wallet (e.g. "alice.testnet" on testnet).
  * Uses the testnet helper API to create the account, then deploys wallet WASM.
  */
 export async function createRootWallet(
@@ -51,7 +52,7 @@ export async function createRootWallet(
     const createData = await createRes.json();
     if (createData.error) throw new Error(`Create account failed: ${createData.error}`);
 
-    const accountId = `${name}.testnet`;
+    const accountId = `${name}.${ACCOUNT_SUFFIX}`;
 
     // Step 2: Deploy wallet WASM + init (can take 10-15s for block finality)
     const deployRes = await fetch(`${RELAY_URL}/deploy-wallet`, {

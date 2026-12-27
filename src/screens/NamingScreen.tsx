@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, Screen, LogPanel } from '../components/ui';
 import { FACTORY_CONTRACT } from '../lib';
+import { ACCOUNT_SUFFIX } from '../lib/nep667.js';
 import { Check } from 'lucide-react';
 
 export const NamingScreen: React.FC = () => {
@@ -21,7 +22,7 @@ export const NamingScreen: React.FC = () => {
   // Preview full account ID
   const previewId = name
     ? accountType === 'root'
-      ? `${name}.testnet`
+      ? `${name}.${ACCOUNT_SUFFIX}`
       : `${name}.${FACTORY_CONTRACT}`
     : '';
 
@@ -103,7 +104,7 @@ export const NamingScreen: React.FC = () => {
             }}
           >
             {accountType === 'root'
-              ? 'You own the account directly: yourname.testnet'
+              ? `You own the account directly: yourname.${ACCOUNT_SUFFIX}`
               : `Under the factory: yourname.${FACTORY_CONTRACT}`}
           </p>
         </Card>

@@ -25,8 +25,13 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import nacl from 'tweetnacl';
 import bs58 from 'bs58';
 
-export const NETWORK = 'testnet';
+export const NETWORK: 'testnet' | 'mainnet' = 'testnet';
 export const RPC_URL = 'https://rpc.testnet.fastnear.com';
+/** Account suffix for the legacy naming flow — bare names exist on mainnet too,
+ *  so this is the registrar default, not a rule the wallet id itself follows. */
+export const ACCOUNT_SUFFIX =
+  (NETWORK as string) === 'mainnet' ? 'near' : 'testnet';
+export const EXPLORER_URL = `https://explorer.${NETWORK}.near.org`;
 export const WALLET_CODE_HASH = '560c6569f1b3a275e9cd70feaba83acdc060faa2370e041d1642bd6c49e8dce9';
 export const REQUEST_VERSION = 1;
 

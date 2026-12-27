@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useWallet } from '../hooks/useWallet.js';
 import { Shield, AlertTriangle, CheckCircle2, Fingerprint, ArrowRight, Loader, Send, ExternalLink, AlertCircle } from 'lucide-react';
 import { NEAR_RPC } from '../lib/constants.js';
+import { EXPLORER_URL } from '../lib/nep667.js';
 interface ConnectParams {
   relay: string;
   session: string;
@@ -439,7 +440,7 @@ function TransactionPreview({ receiverId, actions }: { receiverId: string; actio
                '⚠ Account not found on network'}
             </div>
           </div>
-          <a href={`https://explorer.testnet.near.org/accounts/${receiverId}`} target="_blank" rel="noopener noreferrer"
+          <a href={`${EXPLORER_URL}/accounts/${receiverId}`} target="_blank" rel="noopener noreferrer"
             style={{ marginLeft: 'auto', color: 'var(--color-text-secondary)', flexShrink: 0 }}>
             <ExternalLink size={14} />
           </a>

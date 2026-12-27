@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, LogPanel, Modal, Toast, ToastMessage } from '../components/ui';
 import { MPC_CONTRACT, formatEthBalance } from '../lib';
+import { RPC_URL } from '../lib/nep667.js';
 import { Scanner } from '@yudiel/react-qr-scanner';
 // @ts-ignore
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -145,7 +146,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   const verifyRegistered = async () => {
     if (!execPub || !nearAccountId) return;
     try {
-      const r = await fetch('https://rpc.testnet.near.org', {
+      const r = await fetch(RPC_URL, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 'x', method: 'query', params: { request_type: 'call_function', account_id: nearAccountId, method_name: 'w_session_key', args_base64: btoa('{"session_key_id":"cloud-do"}'), finality: 'final' } }),
       });
@@ -342,7 +343,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
         const fpub = Array.from<number>(nostrPubkey(fsk) as unknown as Uint8Array).map(x => x.toString(16).padStart(2, '0')).join('');
         const syncRes = await fetch(DO_BASE + '/sync', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ secret: fsecret, wallet_account_id: nearAccountId ?? 'unknown.testnet' }),
+          body: JSON.stringify({ secret: fsecret, wallet_account_id: nearAccountId ?? 'unknown' }),
         });
         if (!syncRes.ok) {
           const t = await syncRes.text();

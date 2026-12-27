@@ -1,4 +1,6 @@
-export const NEAR_RPC = 'https://rpc.testnet.near.org';
+// The legacy RPC constant pointed at the deprecated rpc.testnet.near.org —
+// dead endpoint. One RPC source: nep667's fastnear URL.
+export { RPC_URL as NEAR_RPC } from './nep667.js';
 export const MPC_CONTRACT = 'v1.signer-prod.testnet';
 export const WALLET_CONTRACT = 'pwallet1.testnet';
 export const FACTORY_CONTRACT = 'pwallet-v2.kampy.testnet';
