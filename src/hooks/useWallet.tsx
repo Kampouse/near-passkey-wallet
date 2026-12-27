@@ -6,7 +6,7 @@ import {
   type Request as Nep667Request,
   encodeRequest, encodeStateInit, deriveUniversalAccountId, buildEnrollmentEntries,
   compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
-  assertExecuted, nextNonce, accountBalance, provisionWallet, viewJson,
+  assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   TxRefused,
   Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST,
 } from '../lib/nep667.js';
@@ -649,7 +649,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     const nonce = await nextNonce(accountId);
     const req: Nep667Request = {
       role: Role.Agent, chainId: NETWORK, contractId: accountId, nonce,
-      expiryHeight: nonce / 1_000_000n + 200n, receiverId, actions: nActions,
+      expiryHeight: expiryHeight(nonce), receiverId, actions: nActions,
     };
 
     // Agent rung: allowlisted pool function-calls within caps ride the session
@@ -812,7 +812,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const nonce = await nextNonce(accountId);
       const req: Nep667Request = {
         role: Role.Owner, chainId: NETWORK, contractId: accountId, nonce,
-        expiryHeight: nonce / 1_000_000n + 200n, receiverId: accountId,
+        expiryHeight: expiryHeight(nonce), receiverId: accountId,
         actions: [{ kind: 'add_credential', receiver: accountId, sec1 }],
       };
       const signed = encodeRequest(req);
@@ -844,7 +844,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const nonce = await nextNonce(accountId);
       const req: Nep667Request = {
         role: Role.Owner, chainId: NETWORK, contractId: accountId, nonce,
-        expiryHeight: nonce / 1_000_000n + 200n, receiverId: accountId,
+        expiryHeight: expiryHeight(nonce), receiverId: accountId,
         actions: [{ kind: 'remove_credential', receiver: accountId, sec1 }],
       };
       const signed = encodeRequest(req);

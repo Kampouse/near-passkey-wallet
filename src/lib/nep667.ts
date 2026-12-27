@@ -366,6 +366,12 @@ export async function nextNonce(walletId: string): Promise<bigint> {
   return stored ? (BigInt(stored) + 1n > floor ? BigInt(stored) + 1n : floor) : floor;
 }
 
+/** The request height a nonce encodes, plus the 200-block validity window.
+ *  Single home for the expiry invariant — REVIEW.md rule, WSTG-BUSL. */
+export function expiryHeight(nonce: bigint): bigint {
+  return nonce / 1_000_000n + 200n;
+}
+
 // --- lanes -----------------------------------------------------------------------
 
 /** Agent lane: ed25519 signature by the session key, then the policy checks the rest. */
