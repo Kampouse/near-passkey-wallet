@@ -7,7 +7,7 @@ import {
   encodeRequest, encodeStateInit, deriveUniversalAccountId, buildEnrollmentEntries,
   compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
   assertExecuted, nextNonce, accountBalance, provisionWallet, viewJson,
-  RpcRefusal,
+  TxRefused,
   Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST,
 } from '../lib/nep667.js';
 import {
@@ -259,7 +259,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [addLog, refreshBalance]);
+  }, [addLog]);
 
   // ─── Login (NEP-667: passkey presence → restore deterministic wallet) ──
   const handleLogin = useCallback(async () => {
@@ -324,9 +324,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
       addLog(`Wallet: ${accountId}`);
 
-      // Verify the wallet exists on-chain
+      // Verify the wallet exists on-chain and take the balance from the same
+      // call — the old code checked existence, then fetched the balance again.
+      let balance: bigint;
       try {
-        await accountBalance(accountId);
+        balance = await accountBalance(accountId);
       } catch {
         throw new Error(`No wallet found at ${accountId}`);
       }
@@ -352,9 +354,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         addLog('⚠ agent key missing on this device — owner lane (Face ID) only.');
       }
 
-      await accountBalance(accountId)
-        .then(b => setNearBalance(b))
-        .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
+      setNearBalance(balance);
       setScreen('dashboard');
     } catch (err: any) {
       addLog(`Login ERROR: ${err.message}`);
@@ -669,13 +669,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
           addLog(`Agent lane executed: ${hash.slice(0, 18)}...`);
           return { tx_hash: hash };
         } catch (e: any) {
-          // Only a decidable refusal falls through to the owner rung: the
-          // contract panicked and said no (agent caps, allowlist) — those
-          // come back as `REFUSED: <panic>` inside an RpcRefusal. RpcRefusal
-          // alone is not enough: rpc() throws it for every JSON-RPC error,
-          // including a send_tx timeout, which may already be on-chain —
-          // and the nonce floor forbids resubmitting the same request.
-          if (e instanceof RpcRefusal && String(e?.message ?? '').startsWith('REFUSED:')) {
+          // Fall to the owner rung only when the refusal is decidable: the
+          // contract executed the call and panicked (agent caps, allowlist) —
+          // provably no side effects, so the owner lane cannot double-spend.
+          // A send_tx timeout surfaces as RpcRefusal, and an Unknown outcome as
+          // a plain error — either may already be on-chain, and the nonce
+          // floor forbids resubmitting the same request, so both rethrow.
+          if (e instanceof TxRefused) {
             addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
           } else {
             throw e;

@@ -296,15 +296,22 @@ export function sendExternalCall(contractId: string, payload: Uint8Array, stateI
   });
 }
 
+/** The contract executed the call and refused it (policy panic) — provably no side
+ *  effects, so a rerun through another lane cannot double-spend. Decidable. */
+export class TxRefused extends Error {}
+
 /** Pull the tx hash out of a send_tx result; throw on tx or receipt failure. */
 export function assertExecuted(outcome: Record<string, unknown>): string {
   const status = (outcome as any)?.transaction_outcome?.outcome?.status ?? (outcome as any)?.status;
   if (status && typeof status === 'object' && ('Failure' in status || 'Unknown' in status)) {
-    throw new Error(`tx failed: ${JSON.stringify((status as any).Failure ?? status).slice(0, 300)}`);
+    if ('Failure' in (status as any)) {
+      throw new TxRefused(`refused: ${JSON.stringify((status as any).Failure).slice(0, 300)}`);
+    }
+    throw new Error(`tx unknown: ${JSON.stringify(status).slice(0, 300)}`);
   }
   for (const ro of ((outcome as any)?.receipts_outcome ?? []) as any[]) {
     const o = ro?.outcome ?? {};
-    if (o?.status?.Failure) throw new Error(`tx failed (receipt): ${JSON.stringify(o.status.Failure).slice(0, 300)}`);
+    if (o?.status?.Failure) throw new TxRefused(`refused (receipt): ${JSON.stringify(o.status.Failure).slice(0, 300)}`);
   }
   return (outcome as any)?.transaction_outcome?.transaction?.hash ?? '';
 }
