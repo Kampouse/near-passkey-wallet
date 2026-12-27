@@ -311,7 +311,11 @@ export function assertExecuted(outcome: Record<string, unknown>): string {
   }
   for (const ro of ((outcome as any)?.receipts_outcome ?? []) as any[]) {
     const o = ro?.outcome ?? {};
-    if (o?.status?.Failure) throw new TxRefused(`refused (receipt): ${JSON.stringify(o.status.Failure).slice(0, 300)}`);
+    // A receipt Failure does NOT prove "no side effects": the transaction
+    // itself succeeded (its nonce is committed) and a sibling receipt in the
+    // action DAG may already have executed. Undecidable — a plain error, and
+    // the agent lane rethrows rather than handing off to the owner rung.
+    if (o?.status?.Failure) throw new Error(`tx failed (receipt): ${JSON.stringify(o.status.Failure).slice(0, 300)}`);
   }
   return (outcome as any)?.transaction_outcome?.transaction?.hash ?? '';
 }
