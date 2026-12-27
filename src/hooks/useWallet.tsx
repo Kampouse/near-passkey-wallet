@@ -1,22 +1,22 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef } from 'react';
 import { uiLog } from '../lib/uilog';
 import type { WalletState, Screen } from '../lib/types';
-import { getSessionKey,
+import {
+  type Action as Nep667Action,
+  type Request as Nep667Request,
+  encodeRequest, encodeStateInit, deriveUniversalAccountId, buildEnrollmentEntries,
+  compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
+  assertExecuted, nextNonce, accountBalance, provisionWallet, viewJson,
+  Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST,
+} from '../lib/nep667.js';
+import {
   createPasskey,
   signWithPasskey,
   borshRequestMessageWithDAG,
   borshRequestMessageWithOps,
-  borshRequestMessageWithSessionActions,
   computeChallenge,
   buildProof,
-  nearView,
-  createRootWallet,
-  createSubaccountWallet,
   checkAccountAvailable,
-  getWalletWasmBase64,
-  deriveEthAddress,
-  getEthBalance,
-  getNearBalance,
   getEthNonce,
   getEthGasPrice,
   buildEthTx,
@@ -25,7 +25,6 @@ import { getSessionKey,
   buildMpcSignArgs,
   buildMpcSignArgsEdDSA,
   deriveSolAddress,
-  getSolBalance,
   getSolRecentBlockhash,
   buildSolTransferMessage,
   assembleSignedSolTx,
@@ -34,7 +33,6 @@ import { getSessionKey,
   getSessionKeys as fetchSessionKeys,
   saveSessionKey,
   loadSessionKey,
-  removeSessionKey,
   saveWalletState,
   loadWalletState,
   clearWalletState,
@@ -43,10 +41,8 @@ import { getSessionKey,
   submitViaRelay,
   buildExecuteSignedArgs,
   buildSessionOpArgs,
-  base58Encode,
   base64ToUint8,
   uint8ToBase64,
-  FACTORY_CONTRACT,
   CHAIN_ID,
   generateSecureNonce,
 } from '../lib';
@@ -118,24 +114,6 @@ export function useWallet(): WalletContextValue {
 
 // ─── Helpers ─────────────────────────────────────────────────
 
-/** Parse SPKI-encoded P-256 public key into x,y coordinates */
-function parsePasskeyPublicKey(rawBytes: Uint8Array, _alg: number): { x: Uint8Array; y: Uint8Array } {
-  // SPKI format: ... header ... then 0x03 0x42 (compressed) or 0x04 0x41 0x00 (uncompressed)
-  // For P-256 uncompressed: 0x04 || x(32) || y(32)
-  // Find the uncompressed point marker
-  let offset = rawBytes.length - 64; // x+y = 64 bytes at the end
-  // Walk back to find 0x04 marker
-  for (let i = 0; i < rawBytes.length - 64; i++) {
-    if (rawBytes[i] === 0x04 && rawBytes.length - i - 1 === 64) {
-      offset = i + 1;
-      break;
-    }
-  }
-  const x = rawBytes.slice(offset, offset + 32);
-  const y = rawBytes.slice(offset + 32, offset + 64);
-  return { x, y };
-}
-
 // ─── Provider ────────────────────────────────────────────────
 
 export function WalletProvider({ children }: { children: React.ReactNode }) {
@@ -166,12 +144,12 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // ─── Restore on mount ──
   useEffect(() => {
     const saved = loadWalletState();
-    if (saved?.ethAddress) {
+    if (saved?.nearAccountId) {
       setWallet(saved);
       setScreen('dashboard');
       // Refresh balance
-      getEthBalance(saved.ethAddress)
-        .then(b => setEthBalance(b))
+      accountBalance(saved.nearAccountId)
+        .then(b => setNearBalance(b))
         .catch(() => {});
       // Check for pending deep-link connect (mobile: user had to login first)
       try {
@@ -195,99 +173,75 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   // ─── Refresh Balances ──
   const refreshBalance = useCallback(async () => {
-    const addr = wallet?.ethAddress;
     const accountId = wallet?.nearAccountId;
-    const promises: Promise<void>[] = [];
-
-    if (addr) {
-      promises.push(getEthBalance(addr).then(b => setEthBalance(b)).catch((err: any) => addLog(`ETH balance failed: ${err.message}`)));
-    }
     if (accountId) {
-      promises.push(getNearBalance(accountId).then(b => setNearBalance(b)).catch((err: any) => addLog(`NEAR balance failed: ${err.message}`)));
+      await accountBalance(accountId)
+        .then(b => setNearBalance(b))
+        .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
     }
+  }, [wallet?.nearAccountId, addLog]);
 
-    await Promise.allSettled(promises);
-  }, [wallet?.ethAddress, wallet?.nearAccountId, addLog]);
-
-  // ─── Create Wallet ──
+  // ─── Create Wallet (NEP-667: passkey owner + browser agent key + relay provision) ──
   const handleCreateWallet = useCallback(async (walletName: string, accountType: 'root' | 'sub') => {
+    void accountType; // NEP-667 wallets are deterministic — no root/sub naming choice
     if (!walletName || walletName.length < 2) return;
     setScreen('creating');
     setLoading(true);
-    addLog(`Creating wallet "${walletName}" (${accountType})...`);
+    addLog('Creating NEP-667 passkey wallet...');
 
     try {
-      const plannedAccountId = accountType === 'root'
-        ? `${walletName}.testnet`
-        : `${walletName}.${FACTORY_CONTRACT}`;
-
-      // Step 1: Create passkey
+      // Step 1: FaceID ceremony — P-256 credential on this origin
       addLog('Requesting FaceID / fingerprint...');
-      const passkey = await createPasskey(plannedAccountId);
+      const passkey = await createPasskey(walletName);
       addLog(`Passkey created! ID: ${passkey.id.slice(0, 16)}...`);
 
-      // Step 2: Extract public key for contract
-      const rawPubKey = passkey.publicKey.raw;
-      let pubKeyForContract: string;
-      if (passkey.publicKey.alg === -7) {
-        const { x, y } = parsePasskeyPublicKey(rawPubKey, -7);
-        const prefix = (y[31] % 2 === 0) ? 0x02 : 0x03;
-        const compressed = new Uint8Array([prefix, ...x]);
-        pubKeyForContract = base58Encode(compressed);
-      } else {
-        pubKeyForContract = base58Encode(rawPubKey);
-      }
-      addLog(`Contract pubkey: ${pubKeyForContract.slice(0, 20)}...`);
+      // Step 2: browser agent key — NON-EXTRACTABLE ed25519, lives in IndexedDB
+      addLog('Generating session agent key...');
+      const agentKp = await generateSessionKeyPair();
+      addLog(`Agent key: ${agentKp.publicKey.slice(0, 24)}...`);
 
-      // Step 3: Load WASM
-      addLog('Loading wallet contract WASM...');
-      const wasmBase64 = await getWalletWasmBase64();
-      addLog(`WASM loaded: ${(atob(wasmBase64).length / 1024).toFixed(0)}KB`);
+      // Step 3: enrollment + deterministic wallet id
+      const ownerSec1 = compressSec1(passkey.publicKey.raw);
+      const rpId = window.location.hostname;
+      const entries = buildEnrollmentEntries({
+        ownerSec1,
+        rpId,
+        origin: window.location.origin,
+        agentPublicKey: agentKp.publicKeyBytes,
+        agentDepositCap: AGENT_DEPOSIT_CAP,
+        agentGasCap: AGENT_GAS_CAP,
+        allowlist: AGENT_ALLOWLIST,
+      });
+      const stateInit = encodeStateInit(
+        new Uint8Array(Array.from({ length: 32 }, (_, i) => parseInt(WALLET_CODE_HASH.slice(i * 2, i * 2 + 2), 16))),
+        entries,
+      );
+      const walletId = deriveUniversalAccountId(stateInit);
+      addLog(`Wallet id: ${walletId}`);
 
-      // Step 4: Create the account
-      let accountId: string;
-      if (accountType === 'root') {
-        addLog(`Creating root account ${walletName}.testnet...`);
-        const result = await createRootWallet(walletName, pubKeyForContract, wasmBase64);
-        accountId = result.accountId;
-        addLog(`Root account created: ${accountId}`);
-      } else {
-        addLog(`Creating subaccount ${walletName}.${FACTORY_CONTRACT}...`);
-        const result = await createSubaccountWallet(walletName, pubKeyForContract, wasmBase64);
-        accountId = result.accountId;
-        addLog(`Subaccount created: ${accountId} (tx: ${result.txHash})`);
-      }
+      // Step 4: provision on-chain via the relay's funded pocket
+      addLog('Provisioning wallet on-chain (create + fund)...');
+      const prov = await provisionWallet(walletId, stateInit);
+      addLog(`Provisioned! fund tx: ${String(prov.fund_tx).slice(0, 18)}...`);
 
-      // Step 5: Verify deployment
-      addLog('Verifying wallet contract...');
-      const deployedKey = await nearView(accountId, 'w_public_key');
-      addLog(`Deployed pubkey: ${deployedKey.slice(0, 30)}...`);
+      // Step 5: persist agent key under the wallet id
+      await saveSessionKey('agent', agentKp, walletId);
 
-      // Step 6: Derive ETH address via MPC
-      addLog('Deriving Ethereum address via MPC...');
-      const { derivedKey, ethAddress } = await deriveEthAddress(accountId, 'ethereum,1');
-      addLog(`ETH address: ${ethAddress}`);
-
-      // Step 7: Save wallet state
       const walletState: WalletState = {
-        nearAccountId: accountId,
-        ethAddress,
+        nearAccountId: walletId,
+        ethAddress: '',
         credentialId: passkey.id,
         credentialRawId: uint8ToBase64(passkey.rawId),
         credentialRawIdUint8: passkey.rawId,
-        derivedKey,
-        path: 'ethereum,1',
+        derivedKey: '',
+        path: 'nep667',
       };
       setWallet(walletState);
       saveWalletState(walletState);
-      saveCredentialMapping(passkey.id, accountId, uint8ToBase64(passkey.rawId));
+      saveCredentialMapping(passkey.id, walletId, uint8ToBase64(passkey.rawId));
       addLog('Wallet saved!');
 
-      // Step 8: Get balance
-      try {
-        const balance = await getEthBalance(ethAddress);
-        setEthBalance(balance);
-      } catch {}
+      await refreshBalance();
       addLog('Wallet ready!');
       setScreen('dashboard');
     } catch (err: any) {
@@ -297,9 +251,9 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoading(false);
     }
-  }, [addLog]);
+  }, [addLog, refreshBalance]);
 
-  // ─── Login ──
+  // ─── Login (NEP-667: passkey presence → restore deterministic wallet) ──
   const handleLogin = useCallback(async () => {
     setLoading(true);
     setNeedAccountId(false);
@@ -323,12 +277,12 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       // Switch to login screen so user sees progress
       setScreen('login');
 
-      // Recover account name from userHandle
+      // Recover wallet id from userHandle (we embed it at creation)
       let accountId: string | null = null;
       const resp = pkAssertion.response as AuthenticatorAssertionResponse;
       if (resp.userHandle && resp.userHandle.byteLength > 0) {
         accountId = new TextDecoder().decode(resp.userHandle);
-        if (!accountId.includes('.')) accountId = null;
+        if (!accountId.startsWith('0u')) accountId = null;
       }
 
       // Fallback: credential mapping
@@ -343,13 +297,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       // Fallback: saved wallet state
       if (!accountId) {
         const saved = loadWalletState();
-        if (saved?.nearAccountId) {
+        if (saved?.nearAccountId?.startsWith('0u')) {
           accountId = saved.nearAccountId;
         }
       }
 
       if (!accountId) {
-        addLog('New passkey detected. Enter your account name.');
+        addLog('New passkey detected. Enter your wallet id.');
         setNeedAccountId(true);
         setScreen('welcome');
         pendingCred.current = { id: credentialId, rawIdBase64: uint8ToBase64(credentialRawId) };
@@ -357,75 +311,34 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      addLog(`Account: ${accountId}`);
+      addLog(`Wallet: ${accountId}`);
 
-      // Verify contract
+      // Verify the wallet exists on-chain
       try {
-        await nearView(accountId, 'w_public_key');
+        await accountBalance(accountId);
       } catch {
-        throw new Error(`No wallet contract found at ${accountId}`);
+        throw new Error(`No wallet found at ${accountId}`);
       }
-
-      // Derive ETH address
-      addLog('Deriving Ethereum address...');
-      const { derivedKey, ethAddress } = await deriveEthAddress(accountId, 'ethereum,1');
-      addLog(`ETH address: ${ethAddress}`);
 
       const walletState: WalletState = {
         nearAccountId: accountId,
-        ethAddress,
+        ethAddress: '',
         credentialId,
         credentialRawId: uint8ToBase64(credentialRawId),
         credentialRawIdUint8: credentialRawId,
-        derivedKey,
-        path: 'ethereum,1',
+        derivedKey: '',
+        path: 'nep667',
       };
       setWallet(walletState);
       saveWalletState(walletState);
       addLog('Wallet restored!');
 
-      // ─── Auto-create session key for self-reliant flow ───
-      try {
-        addLog('Generating session key for direct transactions...');
-        const sessionKeyPair = await generateSessionKeyPair();
-        const sessionKeyId = `session-${Date.now()}`;
-        const ttlSecs = 86400; // 24 hours
-        const now = Math.floor(Date.now() / 1000);
-        const createdAtTs = now - 30;
-
-        const ops = [{ type: 'CreateSession' as const, session_key_id: sessionKeyId, public_key: sessionKeyPair.publicKey, ttl_secs: ttlSecs }];
-        const executeArgs = buildSessionOpArgs({ accountId, ops, created_at_ts: createdAtTs });
-
-        const borshBytes = borshRequestMessageWithOps({
-          chain_id: CHAIN_ID,
-          signer_id: accountId,
-          nonce: executeArgs.msg.nonce as number,
-          created_at: createdAtTs,
-          timeout: 600,
-          ops,
-        });
-        const challenge = computeChallenge(borshBytes);
-
-        addLog('Requesting passkey signature for session key...');
-        const passkeySig = await signWithPasskey(credentialRawId, challenge);
-        const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-
-        (executeArgs as any).proof = proof;
-        addLog('Registering session key on-chain...');
-        const sessionResult = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-
-        if (sessionResult.status === 'Failure') {
-          addLog(`Session key creation failed (non-fatal): ${JSON.stringify(sessionResult).slice(0, 200)}`);
-        } else {
-          await saveSessionKey(sessionKeyId, sessionKeyPair, accountId);
-          walletState.activeSessionKeyId = sessionKeyId;
-          setWallet({ ...walletState });
-          saveWalletState(walletState);
-          addLog(`Session key "${sessionKeyId}" active — direct transactions enabled!`);
-        }
-      } catch (sessionErr: any) {
-        // Session key creation failure is non-fatal — wallet still works via relay
-        addLog(`Session key creation skipped: ${sessionErr.message}`);
+      // Agent key check — non-fatal if lost (owner lane still works)
+      const agentKey = await loadSessionKey('agent', accountId);
+      if (agentKey?.privateKey && !agentKey.needsMigration) {
+        addLog('Session agent key available — fast lane enabled.');
+      } else {
+        addLog('⚠ agent key missing on this device — owner lane (Face ID) only.');
       }
 
       await refreshBalance();
@@ -437,7 +350,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [addLog, refreshBalance]);
 
-  // ─── Complete Login with Account ID ──
+  // ─── Complete Login with Account ID (typed wallet id for an unknown passkey) ──
   const handleCompleteLogin = useCallback(async (loginAccountId: string) => {
     if (!loginAccountId || loginAccountId.length < 3) return;
     setNeedAccountId(false);
@@ -445,10 +358,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setScreen('login');
     addLog(`Connecting to ${loginAccountId}...`);
     try {
-      await nearView(loginAccountId, 'w_public_key');
-      addLog('Wallet contract verified');
-      const { derivedKey, ethAddress } = await deriveEthAddress(loginAccountId, 'ethereum,1');
-      addLog(`ETH address: ${ethAddress}`);
+      await accountBalance(loginAccountId);
+      addLog('Wallet verified on-chain');
 
       // Save credential mapping
       if (pendingCred.current) {
@@ -458,12 +369,12 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
       const walletState: WalletState = {
         nearAccountId: loginAccountId,
-        ethAddress,
+        ethAddress: '',
         credentialId: pendingCred.current?.id || '',
         credentialRawId: pendingCred.current?.rawIdBase64 || '',
         credentialRawIdUint8: pendingCred.current?.rawIdBase64 ? base64ToUint8(pendingCred.current.rawIdBase64) : new Uint8Array(0),
-        derivedKey,
-        path: 'ethereum,1',
+        derivedKey: '',
+        path: 'nep667',
       };
       setWallet(walletState);
       saveWalletState(walletState);
@@ -482,6 +393,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setScreen('sending');
     setLoading(true);
     const accountId = wallet.nearAccountId;
+
+    if (!wallet?.ethAddress) throw new Error('ETH sends need the old MPC wallet — not supported on NEP-667 wallets yet');
 
     try {
       // Step 1: Get nonce + gas
@@ -575,6 +488,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setScreen('sending');
     setLoading(true);
     const accountId = wallet.nearAccountId;
+
+    if (!solAddress) throw new Error('SOL sends need the old MPC wallet — not supported on NEP-667 wallets yet');
 
     try {
       addLog('Fetching SOL blockhash...');
@@ -670,171 +585,68 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [wallet, addLog]);
 
-  // ─── Send NEAR Transaction (session key direct or passkey relay) ──
+  // ─── Send NEAR Transaction (NEP-667: agent rung → owner rung) ──
   const handleSendNearTransaction = useCallback(async (receiverId: string, actions: any[]): Promise<{ tx_hash: string }> => {
     if (!wallet) throw new Error('No wallet');
-
     const accountId = wallet.nearAccountId;
 
-    // Convert near-connect actions to wallet DAG actions (JSON format for contract)
-    const dagActions = (actions || []).map((a: any) => {
-      // two input shapes: near-connect ({type, params}) and the contract
-      // shape the DO pends carry ({action, function_name, args b64, deposit})
+    // Map legacy action shapes (near-connect + old DAG JSON) to NEP-667 actions
+    const nActions: Nep667Action[] = (actions || []).map((a: any) => {
       if (a.type === 'Transfer' || a.action === 'transfer') {
-        return { action: 'transfer', amount: String(a.params?.amount || a.amount || a.deposit || '0') };
+        return { kind: 'transfer', deposit: BigInt(String(a.params?.amount || a.amount || a.deposit || '0')) };
       }
       if (a.type === 'FunctionCall' || a.action === 'function_call') {
         const dep = a.params?.deposit ?? a.deposit ?? '0';
         const hasArgs = a.params?.args != null;
-        const argsB64 = hasArgs
-          ? (typeof a.params.args === 'string' ? btoa(a.params.args) : btoa(JSON.stringify(a.params.args)))
-          : (a.args || '');
+        const argsStr = hasArgs
+          ? (typeof a.params.args === 'string' ? a.params.args : JSON.stringify(a.params.args))
+          : atob(a.args || '');
         return {
-          action: 'function_call',
-          function_name: a.params?.methodName || a.function_name || a.method_name || '',
-          args: argsB64,
-          deposit: String(dep),
-          min_gas: String(a.params?.gas || a.min_gas || '30000000000000'),
-          gas_weight: '0',
+          kind: 'function_call', receiver: receiverId,
+          method: a.params?.methodName || a.function_name || a.method_name || '',
+          args: new TextEncoder().encode(argsStr),
+          deposit: BigInt(String(dep)),
+          gas: BigInt(String(a.params?.gas || a.min_gas || '30000000000000')),
         };
       }
-      return { action: 'transfer', amount: '0' };
+      throw new Error(`unsupported action for NEP-667 wallet: ${JSON.stringify(a).slice(0, 80)}`);
     });
 
-    // Build request with ops and the NEAR actions in the DAG
-    const now = Math.floor(Date.now() / 1000);
-    const nonce = generateSecureNonce();
-    const createdAtTs = now - 30;
-    // Contract JSON expects RFC-3339 for created_at, "timeout_secs" for timeout
-    const created_at_rfc3339 = new Date(createdAtTs * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-
-    const msgJson = {
-      chain_id: CHAIN_ID,
-      signer_id: accountId,
-      nonce,
-      created_at: created_at_rfc3339,
-      timeout_secs: 600,
-      request: {
-        ops: [],
-        out: {
-          after: [],
-          then: [{
-            receiver_id: receiverId,
-            actions: dagActions,
-          }],
-        },
-      },
+    const nonce = await nextNonce(accountId);
+    const req: Nep667Request = {
+      role: Role.Agent, chainId: NETWORK, contractId: accountId, nonce,
+      expiryHeight: nonce / 1_000_000n + 200n, receiverId, actions: nActions,
     };
 
-    // ─── Try session key + relay (no Face ID, no near-kit) ───
-    // VALUE actions skip the session rung entirely: the contract guard would
-    // reject them anyway — the button goes straight to the passkey.
-    const isValue = dagActions.some((a: any) =>
-      a.action === 'transfer' ? String(a.amount ?? '0') !== '0' : String(a.deposit ?? '0') !== '0');
-    if (isValue) uiLog('value action — signing directly with your passkey (Face ID)…');
-    // Check the CHAIN's view first: expiry lives on-chain, so a stored key
-    // the contract already expired must not even be attempted.
-    let storedKey: any = null;
-    if (!isValue && wallet.activeSessionKeyId) {
-      try {
-        const chainKey = await getSessionKey(accountId, wallet.activeSessionKeyId);
-        const exp = Number(chainKey?.expires_at ?? chainKey?.expiry ?? 0);
-        if (chainKey && exp > 0 && exp * 1000 < Date.now()) {
-          uiLog(`session key ${wallet.activeSessionKeyId} expired on-chain — going straight to passkey`);
-        } else {
-          storedKey = await loadSessionKey(wallet.activeSessionKeyId, accountId);
+    // Agent rung: allowlisted pool function-calls within caps ride the session
+    // key with no Face ID. Everything else (transfers, new contracts) would be
+    // refused by the policy anyway — go straight to the passkey.
+    const agentCapable = nActions.every((a) =>
+      a.kind === 'function_call' && AGENT_ALLOWLIST.includes(a.receiver) &&
+      a.deposit <= AGENT_DEPOSIT_CAP && a.gas <= AGENT_GAS_CAP);
+    if (agentCapable) {
+      const storedKey = await loadSessionKey('agent', accountId);
+      if (storedKey?.privateKey && !storedKey.needsMigration) {
+        const { payload } = await agentPayloadWebCrypto(req, storedKey.privateKey);
+        try {
+          addLog('Submitting via agent lane (no Face ID)...');
+          const outcome = await sendExternalCall(accountId, payload);
+          const hash = assertExecuted(outcome);
+          addLog(`Agent lane executed: ${hash.slice(0, 18)}...`);
+          return { tx_hash: hash };
+        } catch (e: any) {
+          addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
         }
-      } catch {
-        storedKey = await loadSessionKey(wallet.activeSessionKeyId, accountId);
       }
     }
 
-    if (storedKey && !storedKey.needsMigration && storedKey.privateKey) {
-      addLog('Signing NEAR transaction with session key...');
-
-      // Build borsh-serialized message for contract hash verification
-      // (mock-proven against the deployed wasm: digest = plain
-      // sha256(borsh(msg)), created_at = u32 seconds — no domain prefix)
-      const borshBytes = borshRequestMessageWithSessionActions({
-        chain_id: CHAIN_ID,
-        signer_id: accountId,
-        nonce,
-        created_at: createdAtTs,
-        timeout: 600,
-        then: [{
-          receiver_id: receiverId,
-          actions: dagActions.map(a => ({
-            action: a.action,
-            function_name: a.function_name || '',
-            args: a.args || '',
-            deposit: a.deposit || a.amount || '0',
-            min_gas: a.min_gas || '0',
-            gas_weight: a.gas_weight || '0',
-          })),
-        }],
-      });
-
-      // SHA256(borsh(msg)) → sign with session key
-      const msgHash = await crypto.subtle.digest('SHA-256', borshBytes as any);
-      const sigBuf = await crypto.subtle.sign('Ed25519', storedKey.privateKey, new Uint8Array(msgHash) as any);
-      const signature = base58Encode(new Uint8Array(sigBuf));
-
-      // Build relay args for w_execute_session
-      const relayArgs = {
-        msg: msgJson,
-        session_key_id: wallet.activeSessionKeyId,
-        signature,
-      };
-
-      addLog('Submitting session-key tx via relay...');
-      // A value-carrying session is rejected by the contract GUARD ("value
-      // actions require the passkey-signed path") — submitViaRelay THROWS.
-      // That must fall through to the passkey rung, not kill the ladder.
-      let result: { tx_hash: string; status: string } | null = null;
-      try {
-        result = await submitViaRelay(JSON.stringify(relayArgs), accountId, 'w_execute_session');
-      } catch (e: any) {
-        const msg = String(e?.message ?? e);
-        if (msg.includes('expired')) {
-          uiLog('old session key has expired — this is normal, not an error');
-        } else {
-          uiLog(`session-key rung rejected: ${msg.slice(0, 110)}`);
-        }
-        uiLog('asking your passkey to sign instead (Face ID)…');
-      }
-
-      if (result && result.status === 'Failure') {
-        addLog(`session-key rung failed (${JSON.stringify(result).slice(0, 120)}) — falling back to passkey`);
-      } else if (result) {
-        addLog(`Transaction submitted: ${result.tx_hash}`);
-        return { tx_hash: result.tx_hash };
-      }
-    }
-
-    // Fallback: passkey + relay
-    uiLog('passkey rung: building borsh message…');
-    const borshBytes = borshRequestMessageWithSessionActions({
-      chain_id: CHAIN_ID,
-      signer_id: accountId,
-      nonce,
-      created_at: createdAtTs,
-      timeout: 600,
-      then: [{
-        receiver_id: receiverId,
-        actions: dagActions.map(a => ({
-          action: a.action,
-          function_name: a.function_name || '',
-          args: a.args || '',
-          deposit: a.deposit || a.amount || '0',
-          min_gas: a.min_gas || '30000000000000',
-          gas_weight: a.gas_weight || '0',
-        })),
-      }],
-    });
-    const challenge = computeChallenge(borshBytes);
-
+    // Owner rung: Face ID signs the request; the wallet verifies the assertion
+    // (rp/origin are checked against this site's enrollment).
+    uiLog('signing with your passkey (Face ID)…');
+    const ownerReq: Nep667Request = { ...req, role: Role.Owner };
+    const signed = encodeRequest(ownerReq);
+    const challenge = requestChallenge(signed);
     addLog('Requesting passkey signature...');
-    uiLog(`passkey rung: rawId ${wallet.credentialRawIdUint8?.length ?? 0}B, challenge ${challenge.length}B — prompting Face ID…`);
     let passkeySig: Awaited<ReturnType<typeof signWithPasskey>>;
     try {
       passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
@@ -842,37 +654,19 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       uiLog(`❌ Face ID prompt failed: ${String(e?.name ?? '')} ${String(e?.message ?? e).slice(0, 120)}`);
       throw e;
     }
-    uiLog('passkey rung: assertion received — building proof…');
-    const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-    const relayArgs = { msg: msgJson, proof };
+    const { payload } = ownerPayload(ownerReq, passkeySig);
 
-    addLog('Submitting NEAR transaction via relay...');
-    uiLog('passkey rung: submitting via pocket…');
-    const result = await submitViaRelay(JSON.stringify(relayArgs), accountId);
-
-    if (result.status === 'Failure') {
-      throw new Error(`Transaction failed: ${JSON.stringify(result).slice(0, 200)}`);
-    }
-
-    addLog(`Transaction submitted: ${result.tx_hash}`);
-    return { tx_hash: result.tx_hash };
+    addLog('Submitting owner-lane external call...');
+    const outcome = await sendExternalCall(accountId, payload);
+    const hash = assertExecuted(outcome);
+    addLog(`Transaction executed: ${hash.slice(0, 18)}...`);
+    return { tx_hash: hash };
   }, [wallet, addLog]);
 
   // ─── Derive Solana Address ──
   const handleDeriveSol = useCallback(async () => {
     if (!wallet?.nearAccountId) return;
-    setLoading(true);
-    try {
-      const { solAddress: addr } = await deriveSolAddress(wallet.nearAccountId);
-      _setSolAddress(addr);
-      const balance = await getSolBalance(addr);
-      _setSolBalance(balance);
-      addLog(`SOL address: ${addr.slice(0, 8)}...${addr.slice(-8)}`);
-    } catch (err: any) {
-      addLog(`SOL derivation failed: ${err.message}`);
-    } finally {
-      setLoading(false);
-    }
+    addLog('SOL addresses need the old MPC wallet — not supported on NEP-667 wallets yet');
   }, [wallet?.nearAccountId, addLog]);
 
   // ─── Derive Nostr Key ──
@@ -883,6 +677,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
     setLoading(true);
     addLog('Deriving Nostr pubkey...');
+    if (wallet?.path === 'nep667') {
+      addLog('Nostr derivation needs the old MPC wallet — not supported on NEP-667 wallets yet');
+      setLoading(false);
+      return;
+    }
     try {
       const result = await deriveSolAddress(wallet.nearAccountId, 'nostr,1');
       _setNpub(result.solAddress);
@@ -916,225 +715,40 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   const handleCreateSessionKey = useCallback(async () => {
     if (!wallet) return;
-
-    // Skip if we already have a valid active session key
-    if (wallet.activeSessionKeyId) {
-      const existing = await loadSessionKey(wallet.activeSessionKeyId, wallet.nearAccountId);
-      if (existing && !existing.needsMigration) {
-        addLog(`Active session key "${wallet.activeSessionKeyId}" already exists — skipping.`);
-        return;
-      }
-    }
-
-    setLoading(true);
-    const accountId = wallet.nearAccountId;
-    try {
-      addLog('Generating session key...');
-      const keyPair = await generateSessionKeyPair();
-      addLog(`Session public key: ${keyPair.publicKey.slice(0, 30)}...`);
-
-      const sessionKeyId = `session-${Date.now()}`;
-      const ttlSecs = 86400;
-      const now = Math.floor(Date.now() / 1000);
-      const createdAtTs = now - 30;
-
-      const ops = [{ type: 'CreateSession' as const, session_key_id: sessionKeyId, public_key: keyPair.publicKey, ttl_secs: ttlSecs }];
-      const executeArgs = buildSessionOpArgs({ accountId, ops, created_at_ts: createdAtTs });
-
-      const borshBytes = borshRequestMessageWithOps({
-        chain_id: 'mainnet',
-        signer_id: accountId,
-        nonce: executeArgs.msg.nonce as number,
-        created_at: createdAtTs,
-        timeout: 600,
-        ops,
-      });
-      const challenge = computeChallenge(borshBytes);
-
-      addLog('Requesting passkey signature for CreateSession...');
-      const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-      const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-
-      (executeArgs as any).proof = proof;
-      addLog('Submitting CreateSession to contract...');
-      const result = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-
-      if (result.status === 'Failure') {
-        throw new Error(`CreateSession failed: ${JSON.stringify(result).slice(0, 300)}`);
-      }
-
-      await saveSessionKey(sessionKeyId, keyPair, accountId);
-
-      // Store as active session key for direct RPC
-      const updated = { ...wallet, activeSessionKeyId: sessionKeyId };
-      setWallet(updated);
-      saveWalletState(updated);
-
-      addLog(`Session key "${sessionKeyId}" created! TTL: 24 hours`);
-      await handleGetSessionKeys();
-    } catch (err: any) {
-      addLog(`CreateSession ERROR: ${err.message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [wallet, addLog, handleGetSessionKeys]);
+    addLog('NEP-667 wallets have one enrollment-time agent key — no extra session keys to create');
+  }, [wallet, addLog]);
 
   /** Register an external (dApp-generated) public key as a session key on-chain */
   const handleRegisterExternalSessionKey = useCallback(async (sessionKeyId: string, publicKey: string) => {
-    if (!wallet) return;
-    const accountId = wallet.nearAccountId;
-    const ttlSecs = 86400;
-    const now = Math.floor(Date.now() / 1000);
-    const createdAtTs = now - 30;
-    const createdAtIso = new Date(createdAtTs * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
-
-    const ops = [{ type: 'CreateSession' as const, session_key_id: sessionKeyId, public_key: publicKey, ttl_secs: ttlSecs }];
-
-    // Use same pattern as working handleCreateSessionKey
-    const executeArgs = {
-      msg: {
-        chain_id: 'mainnet',
-        signer_id: accountId,
-        nonce: Math.floor(Math.random() * 0xFFFFFFFF),
-        created_at: createdAtIso,
-        timeout_secs: 600,
-        request: {
-          ops: ops.map(op => ({
-            op: 'create_session',
-            session_key_id: op.session_key_id,
-            public_key: op.public_key,
-            ttl_secs: op.ttl_secs,
-          })),
-          out: { after: [], then: [] },
-        },
-      },
-    };
-
-    const borshBytes = borshRequestMessageWithOps({
-      chain_id: 'mainnet',
-      signer_id: accountId,
-      nonce: executeArgs.msg.nonce as number,
-      created_at: createdAtTs,
-      timeout: 600,
-      ops,
-    });
-    const challenge = computeChallenge(borshBytes);
-
-    const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-    const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-
-    (executeArgs as any).proof = proof;
-    const result = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-
-    if (result.status === 'Failure') {
-      throw new Error(`CreateSession failed: ${JSON.stringify(result).slice(0, 300)}`);
-    }
-    return result;
-  }, [wallet]);
+    void sessionKeyId; void publicKey;
+    throw new Error('NEP-667 wallets do not register dApp session keys');
+  }, []);
 
   const handleRevokeSessionKey = useCallback(async (sessionKeyId: string) => {
+    void sessionKeyId;
     if (!wallet) return;
-    setLoading(true);
-    const accountId = wallet.nearAccountId;
-    try {
-      const now = Math.floor(Date.now() / 1000);
-      const createdAtTs = now - 30;
-      const ops = [{ type: 'RevokeSession' as const, session_key_id: sessionKeyId }];
-      const executeArgs = buildSessionOpArgs({ accountId, ops, created_at_ts: createdAtTs });
-
-      addLog(`Revoking session key "${sessionKeyId}"...`);
-
-      // RevokeSession requires passkey auth (ops path), always use relay
-      const borshBytes = borshRequestMessageWithOps({
-        chain_id: 'mainnet', signer_id: accountId, nonce: executeArgs.msg.nonce as number,
-        created_at: createdAtTs, timeout: 600, ops,
-      });
-      const challenge = computeChallenge(borshBytes);
-      const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-      const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-      (executeArgs as any).proof = proof;
-      const result = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-      if (result.status === 'Failure') throw new Error(`RevokeSession failed`);
-
-      // If revoking the active session key, clear it from wallet state
-      if (sessionKeyId === wallet.activeSessionKeyId) {
-        const updated = { ...wallet };
-        delete updated.activeSessionKeyId;
-        setWallet(updated);
-        saveWalletState(updated);
-      }
-
-      await removeSessionKey(sessionKeyId, accountId);
-      addLog(`Session key "${sessionKeyId}" revoked!`);
-      await handleGetSessionKeys();
-    } catch (err: any) {
-      addLog(`RevokeSession ERROR: ${err.message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [wallet, addLog, handleGetSessionKeys]);
+    addLog('NEP-667 wallets have one enrollment-time agent key — nothing to revoke');
+  }, [wallet, addLog]);
 
   const handleRevokeAllSessionKeys = useCallback(async () => {
-    if (!wallet || !sessionKeys || Object.keys(sessionKeys).length === 0) return;
-    setLoading(true);
-    const accountId = wallet.nearAccountId;
-    try {
-      const now = Math.floor(Date.now() / 1000);
-      const createdAtTs = now - 30;
+    if (!wallet) return;
+    addLog('NEP-667 wallets have one enrollment-time agent key — nothing to revoke');
+  }, [wallet, addLog]);
 
-      const ops = [{ type: 'RevokeAllSessions' as const }];
-      const executeArgs = buildSessionOpArgs({ accountId, ops, created_at_ts: createdAtTs });
-
-      addLog('Revoking all session keys...');
-
-      // RevokeAllSessions removes ALL sessions including the active one,
-      // so we must use passkey + relay (can't revoke self via session key)
-      const borshBytes = borshRequestMessageWithOps({
-        chain_id: 'mainnet', signer_id: accountId, nonce: executeArgs.msg.nonce as number,
-        created_at: createdAtTs, timeout: 600, ops,
-      });
-      const challenge = computeChallenge(borshBytes);
-      const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-      const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-      (executeArgs as any).proof = proof;
-
-      const result = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-      if (result.status === 'Failure') throw new Error('RevokeAllSessions failed');
-
-      // Clear active session key from wallet state
-      if (wallet.activeSessionKeyId) {
-        const updated = { ...wallet };
-        delete updated.activeSessionKeyId;
-        setWallet(updated);
-        saveWalletState(updated);
-      }
-
-      for (const skId of Object.keys(sessionKeys)) {
-        await removeSessionKey(skId, accountId);
-      }
-      _setSessionKeys(null);
-      addLog('All session keys revoked!');
-    } catch (err: any) {
-      addLog(`RevokeAllSessions ERROR: ${err.message}`);
-    } finally {
-      setLoading(false);
-    }
-  }, [wallet, sessionKeys, addLog]);
-
-  // ─── Backup Key ──
+  // ─── Backup Credentials (NEP-667 credential lifecycle: tags 3/4) ──
   const handleGetBackupKey = useCallback(async () => {
     if (!wallet?.nearAccountId) return;
     try {
-      const result = await nearView(wallet.nearAccountId, 'w_backup_key');
-      if (result && result !== 'null') {
-        _setBackupKey(result);
-        addLog(`Backup passkey: ${result.slice(0, 30)}...`);
+      const creds = JSON.parse(await viewJson(wallet.nearAccountId, 'get_credentials')) as string[];
+      if (creds.length > 1) {
+        _setBackupKey(creds[creds.length - 1]);
+        addLog(`${creds.length} credentials enrolled — backup present`);
       } else {
         _setBackupKey(null);
-        addLog('No backup passkey set');
+        addLog('No backup credential enrolled');
       }
     } catch (err: any) {
-      addLog(`Backup key query error: ${err.message}`);
+      addLog(`Credentials query error: ${err.message}`);
     }
   }, [wallet?.nearAccountId, addLog]);
 
@@ -1144,25 +758,30 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     addLog('Starting backup passkey registration...');
     try {
       const accountId = wallet.nearAccountId;
-      const credential = await navigator.credentials.create({
-        publicKey: {
-          challenge: crypto.getRandomValues(new Uint8Array(32)),
-          rp: { name: 'NEAR Passkey Wallet' },
-          user: { id: new TextEncoder().encode(accountId), name: accountId, displayName: accountId },
-          pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
-          authenticatorSelection: { authenticatorAttachment: 'cross-platform', requireResidentKey: false, userVerification: 'required' },
-          timeout: 120000,
-          attestation: 'direct',
-        },
-      });
+      // Step 1: create the backup passkey on this origin (userHandle = wallet id
+      // so login restores even without the local credential map)
+      const backup = await createPasskey(accountId);
+      const sec1 = compressSec1(backup.publicKey.raw);
+      addLog(`Backup passkey created: ${backup.id.slice(0, 20)}...`);
 
-      if (!credential) throw new Error('No credential returned');
-      const pkCred = credential as PublicKeyCredential;
-      addLog(`Backup passkey created: ${pkCred.id.slice(0, 20)}...`);
-      // Full backup key flow would extract pubkey and submit SetBackupKey op
-      // For now, save credential mapping
-      const rawId = new Uint8Array(pkCred.rawId);
-      saveCredentialMapping(pkCred.id, accountId, uint8ToBase64(rawId));
+      // Step 2: enroll it owner-lane (add_credential)
+      const nonce = await nextNonce(accountId);
+      const req: Nep667Request = {
+        role: Role.Owner, chainId: NETWORK, contractId: accountId, nonce,
+        expiryHeight: nonce / 1_000_000n + 200n, receiverId: accountId,
+        actions: [{ kind: 'add_credential', receiver: accountId, sec1 }],
+      };
+      const signed = encodeRequest(req);
+      const challenge = requestChallenge(signed);
+      addLog('Signing with your primary passkey (Face ID)...');
+      const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
+      const { payload } = ownerPayload(req, passkeySig);
+      const outcome = await sendExternalCall(accountId, payload);
+      const hash = assertExecuted(outcome);
+      addLog(`Backup credential enrolled on-chain: ${hash.slice(0, 18)}...`);
+
+      // Step 3: persist mapping for cross-device recovery
+      saveCredentialMapping(backup.id, accountId, uint8ToBase64(backup.rawId));
       addLog('Backup passkey registered!');
     } catch (err: any) {
       addLog(`Add backup key failed: ${err.message}`);
@@ -1174,28 +793,24 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const handleRemoveBackupKey = useCallback(async () => {
     if (!wallet || !backupKey) return;
     setLoading(true);
-    addLog('Removing backup passkey...');
+    addLog('Removing backup credential (owner lane)...');
     try {
       const accountId = wallet.nearAccountId;
-      const now = Math.floor(Date.now() / 1000);
-      const createdAtTs = now - 30;
-
-      const ops = [{ type: 'RemoveBackupKey' as const }];
-      const executeArgs = buildSessionOpArgs({ accountId, ops, created_at_ts: createdAtTs });
-      const borshBytes = borshRequestMessageWithOps({
-        chain_id: 'mainnet', signer_id: accountId, nonce: executeArgs.msg.nonce as number,
-        created_at: now - 30, timeout: 600, ops,
-      });
-      const challenge = computeChallenge(borshBytes);
+      const sec1 = new Uint8Array(backupKey.replace(/^0x/, '').match(/.{2}/g)!.map((b) => parseInt(b, 16)));
+      const nonce = await nextNonce(accountId);
+      const req: Nep667Request = {
+        role: Role.Owner, chainId: NETWORK, contractId: accountId, nonce,
+        expiryHeight: nonce / 1_000_000n + 200n, receiverId: accountId,
+        actions: [{ kind: 'remove_credential', receiver: accountId, sec1 }],
+      };
+      const signed = encodeRequest(req);
+      const challenge = requestChallenge(signed);
       const passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
-      const proof = buildProof(passkeySig.authenticatorData, passkeySig.clientDataJSON, passkeySig.signature);
-      (executeArgs as any).proof = proof;
-
-      const result = await submitViaRelay(JSON.stringify(executeArgs), accountId);
-      if (result.status === 'Failure') throw new Error('RemoveBackupKey failed');
-
+      const { payload } = ownerPayload(req, passkeySig);
+      const outcome = await sendExternalCall(accountId, payload);
+      assertExecuted(outcome);
       _setBackupKey(null);
-      addLog('Backup passkey removed');
+      addLog('Backup credential removed');
     } catch (err: any) {
       addLog(`Remove backup key failed: ${err.message}`);
     } finally {

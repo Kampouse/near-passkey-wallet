@@ -30,6 +30,12 @@ export const RPC_URL = 'https://rpc.testnet.fastnear.com';
 export const WALLET_CODE_HASH = '560c6569f1b3a275e9cd70feaba83acdc060faa2370e041d1642bd6c49e8dce9';
 export const REQUEST_VERSION = 1;
 
+// Agent policy limits — MUST match the enrollment built at wallet creation
+// (buildEnrollmentEntries uses the same constants).
+export const AGENT_DEPOSIT_CAP = 10_000_000_000_000_000n; // 0.01 NEAR
+export const AGENT_GAS_CAP = 30_000_000_000_000n;         // 30 Tgas
+export const AGENT_ALLOWLIST = ['pool3.clmm5-51fe5a.testnet'];
+
 export const Role = { Owner: 0, Agent: 1 } as const;
 export type Role = (typeof Role)[keyof typeof Role];
 
@@ -285,6 +291,19 @@ export function sendExternalCall(contractId: string, payload: Uint8Array, stateI
   });
 }
 
+/** Pull the tx hash out of a send_tx result; throw on tx or receipt failure. */
+export function assertExecuted(outcome: Record<string, unknown>): string {
+  const status = (outcome as any)?.transaction_outcome?.outcome?.status ?? (outcome as any)?.status;
+  if (status && typeof status === 'object' && ('Failure' in status || 'Unknown' in status)) {
+    throw new Error(`tx failed: ${JSON.stringify((status as any).Failure ?? status).slice(0, 300)}`);
+  }
+  for (const ro of ((outcome as any)?.receipts_outcome ?? []) as any[]) {
+    const o = ro?.outcome ?? {};
+    if (o?.status?.Failure) throw new Error(`tx failed (receipt): ${JSON.stringify(o.status.Failure).slice(0, 300)}`);
+  }
+  return (outcome as any)?.transaction_outcome?.transaction?.hash ?? '';
+}
+
 /** View-call of __external_call: runs the checks with no effects. Refusals carry the panic text. */
 export async function dryrun(contractId: string, payload: Uint8Array): Promise<string> {
   try {
@@ -361,6 +380,60 @@ export function ownerPayload(
 export function parseEd25519Secret(key: string): Uint8Array {
   const raw = key.startsWith('ed25519:') ? key.slice(8) : key;
   return bs58.decode(raw);
+}
+
+/** Agent lane variant for the browser: sign with a NON-EXTRACTABLE WebCrypto Ed25519 key. */
+export async function agentPayloadWebCrypto(
+  req: Request,
+  privateKey: CryptoKey,
+): Promise<{ signed: Uint8Array; payload: Uint8Array }> {
+  const signed = encodeRequest(req);
+  const sig = new Uint8Array(await crypto.subtle.sign('Ed25519', privateKey, signed as BufferSource));
+  return { signed, payload: encodePayload(signed, { agentSig: sig }) };
+}
+
+export async function accountExists(walletId: string): Promise<boolean> {
+  try {
+    await rpc('query', { request_type: 'view_account', account_id: walletId, finality: 'final' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function accountBalance(walletId: string): Promise<bigint> {
+  const res = await rpc<{ amount: string }>('query', {
+    request_type: 'view_account', account_id: walletId, finality: 'final',
+  });
+  return BigInt(res.amount);
+}
+
+// ─── provisioning (relay-assisted; the funder key lives in the worker) ──────────
+
+export const PROVISION_URL = 'https://bunker-do.kj95hgdgnn.workers.dev/provision';
+
+/**
+ * Ask the relay to create + fund the wallet. The worker re-derives the wallet id
+ * from the state-init bytes, so a wrong id can only waste gas, never misdirect.
+ * Throws with the relay's error text on refusal.
+ */
+export async function provisionWallet(
+  walletId: string,
+  stateInit: Uint8Array,
+  fundingYocto = 2_000_000_000_000_000_000_000_000n,
+): Promise<{ create_tx: string | null; fund_tx: string }> {
+  const res = await fetch(PROVISION_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('provision-token') ?? ''}` },
+    body: JSON.stringify({
+      wallet_id: walletId,
+      state_init_b64: toBase64(stateInit),
+      funding_yocto: fundingYocto.toString(),
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok || !json.ok) throw new Error(`provision failed: ${json?.error ?? res.status}`);
+  return { create_tx: json.create_tx, fund_tx: json.fund_tx };
 }
 
 export { bs58 };
