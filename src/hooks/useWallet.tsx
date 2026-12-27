@@ -7,6 +7,7 @@ import {
   encodeRequest, encodeStateInit, deriveUniversalAccountId, buildEnrollmentEntries,
   compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
   assertExecuted, nextNonce, accountBalance, provisionWallet, viewJson,
+  RpcRefusal,
   Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST,
 } from '../lib/nep667.js';
 import {
@@ -144,7 +145,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // ─── Restore on mount ──
   useEffect(() => {
     const saved = loadWalletState();
-    if (saved?.nearAccountId) {
+    // Only NEP-667 wallets restore a session — every send lane here targets a
+    // NEP-667 contract, and an MPC-era saved state would land on a dashboard
+    // that cannot send.
+    if (saved?.nearAccountId?.startsWith('0u')) {
       setWallet(saved);
       setScreen('dashboard');
       // Refresh balance
@@ -353,6 +357,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // ─── Complete Login with Account ID (typed wallet id for an unknown passkey) ──
   const handleCompleteLogin = useCallback(async (loginAccountId: string) => {
     if (!loginAccountId || loginAccountId.length < 3) return;
+    if (!loginAccountId.startsWith('0u')) {
+      addLog('Not a NEP-667 wallet id (starts 0u…) — this app cannot manage that account.');
+      return;
+    }
     setNeedAccountId(false);
     setLoading(true);
     setScreen('login');
@@ -378,23 +386,31 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       };
       setWallet(walletState);
       saveWalletState(walletState);
-      await refreshBalance();
+      // Fresh balance with the new id in hand — refreshBalance still closes over
+      // the old wallet state here and would fetch nothing.
+      await accountBalance(loginAccountId)
+        .then(b => setNearBalance(b))
+        .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
       setScreen('dashboard');
     } catch (err: any) {
       addLog(`ERROR: ${err.message}`);
     } finally {
       setLoading(false);
     }
-  }, [addLog, refreshBalance]);
+  }, [addLog]);
 
   // ─── Send ETH ──
   const handleSendEth = useCallback(async (to: string, amount: string) => {
     if (!to || !amount || !wallet) return;
+    // Refuse before any screen or loading state flips: this handler's try only
+    // covers the send itself, and a late throw would stick the spinner on.
+    if (!wallet.ethAddress) {
+      addLog('ETH sends need the old MPC wallet — not supported on NEP-667 wallets yet');
+      return;
+    }
     setScreen('sending');
     setLoading(true);
     const accountId = wallet.nearAccountId;
-
-    if (!wallet?.ethAddress) throw new Error('ETH sends need the old MPC wallet — not supported on NEP-667 wallets yet');
 
     try {
       // Step 1: Get nonce + gas
@@ -484,12 +500,16 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
   // ─── Send SOL ──
   const handleSendSol = useCallback(async (to: string, amount: string) => {
-    if (!to || !amount || !solAddress || !wallet) return;
+    if (!to || !amount || !wallet) return;
+    // Same order as ETH: refuse before any screen or loading state flips. The
+    // old guard sat after setLoading, behind this very check — unreachable.
+    if (!solAddress) {
+      addLog('SOL sends need the old MPC wallet — not supported on NEP-667 wallets yet');
+      return;
+    }
     setScreen('sending');
     setLoading(true);
     const accountId = wallet.nearAccountId;
-
-    if (!solAddress) throw new Error('SOL sends need the old MPC wallet — not supported on NEP-667 wallets yet');
 
     try {
       addLog('Fetching SOL blockhash...');
@@ -589,6 +609,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const handleSendNearTransaction = useCallback(async (receiverId: string, actions: any[]): Promise<{ tx_hash: string }> => {
     if (!wallet) throw new Error('No wallet');
     const accountId = wallet.nearAccountId;
+    // Every call below targets a NEP-667 contract; an MPC-era wallet (restored
+    // or legacy) has no __external_call to answer it.
+    if (wallet.path !== 'nep667') {
+      throw new Error('NEAR sends work on NEP-667 wallets only — this session is not one');
+    }
 
     // Map legacy action shapes (near-connect + old DAG JSON) to NEP-667 actions
     const nActions: Nep667Action[] = (actions || []).map((a: any) => {
@@ -635,7 +660,15 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
           addLog(`Agent lane executed: ${hash.slice(0, 18)}...`);
           return { tx_hash: hash };
         } catch (e: any) {
-          addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
+          // Only a decidable refusal falls through to the owner rung: the
+          // contract answered and said no (agent caps, allowlist). Anything
+          // else — timeout, Unknown, tx failure — may already be on-chain,
+          // and the nonce floor forbids resubmitting the same request.
+          if (e instanceof RpcRefusal) {
+            addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
+          } else {
+            throw e;
+          }
         }
       }
     }
