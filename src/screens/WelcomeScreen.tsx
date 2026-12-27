@@ -74,10 +74,10 @@ export const WelcomeScreen: React.FC = () => {
                 lineHeight: 1.5,
               }}
             >
-              Your passkey was found but we need your NEAR account name to complete login.
+              Your passkey was found but we need your wallet id (starts 0u) to complete login.
             </p>
             <Input
-              placeholder="your-wallet.testnet"
+              placeholder="0u… your wallet id"
               value={loginAccountId}
               onChange={(e) => setLoginAccountId(e.target.value.replace(/\s/g, '').toLowerCase())}
               autoFocus

@@ -245,7 +245,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       saveCredentialMapping(passkey.id, walletId, uint8ToBase64(passkey.rawId));
       addLog('Wallet saved!');
 
-      await refreshBalance();
+      // Fresh fetch with the new id — refreshBalance still closes over the
+      // pre-setWallet render here and would fetch nothing.
+      await accountBalance(walletId)
+        .then(b => setNearBalance(b))
+        .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
       addLog('Wallet ready!');
       setScreen('dashboard');
     } catch (err: any) {
@@ -281,7 +285,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       // Switch to login screen so user sees progress
       setScreen('login');
 
-      // Recover wallet id from userHandle (we embed it at creation)
+      // Recover wallet id from the userHandle. Only BACKUP credentials embed
+      // the 0u id — the primary passkey's userHandle is the wallet name from
+      // creation, so this lane never resolves the primary cross-device; it
+      // falls through to the credential map / saved state below.
       let accountId: string | null = null;
       const resp = pkAssertion.response as AuthenticatorAssertionResponse;
       if (resp.userHandle && resp.userHandle.byteLength > 0) {
@@ -345,14 +352,16 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         addLog('⚠ agent key missing on this device — owner lane (Face ID) only.');
       }
 
-      await refreshBalance();
+      await accountBalance(accountId)
+        .then(b => setNearBalance(b))
+        .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
       setScreen('dashboard');
     } catch (err: any) {
       addLog(`Login ERROR: ${err.message}`);
     } finally {
       setLoading(false);
     }
-  }, [addLog, refreshBalance]);
+  }, [addLog]);
 
   // ─── Complete Login with Account ID (typed wallet id for an unknown passkey) ──
   const handleCompleteLogin = useCallback(async (loginAccountId: string) => {
@@ -661,10 +670,12 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
           return { tx_hash: hash };
         } catch (e: any) {
           // Only a decidable refusal falls through to the owner rung: the
-          // contract answered and said no (agent caps, allowlist). Anything
-          // else — timeout, Unknown, tx failure — may already be on-chain,
+          // contract panicked and said no (agent caps, allowlist) — those
+          // come back as `REFUSED: <panic>` inside an RpcRefusal. RpcRefusal
+          // alone is not enough: rpc() throws it for every JSON-RPC error,
+          // including a send_tx timeout, which may already be on-chain —
           // and the nonce floor forbids resubmitting the same request.
-          if (e instanceof RpcRefusal) {
+          if (e instanceof RpcRefusal && String(e?.message ?? '').startsWith('REFUSED:')) {
             addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
           } else {
             throw e;
