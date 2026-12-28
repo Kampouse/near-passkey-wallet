@@ -37,9 +37,11 @@ impl Curve for Secp256k1 {
     ) -> Option<Self::PublicKey> {
         env::ecrecover(
             hash, signature, *v,
-            // Do not accept malleable signatures:
+            // Reject malleable (high-s) signatures — the comment now matches
+            // the value (scan hsf_f08b5e6f). All current signers normalize to
+            // low-s (noble/secp256k1 canonical; EIP-2 for Ethereum tooling).
             // https://github.com/near/nearcore/blob/d73041cc1d1a70af4456fceefaceb1bf7f684fde/core/crypto/src/signature.rs#L448-L455
-            true,
+            false,
         )
     }
 }

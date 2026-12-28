@@ -87,6 +87,41 @@ impl<A: Algorithm + ?Sized> PayloadSignature<A> {
         )
     }
 
+    /// Same as [`Self::verify`], plus the Relying Party binding checks that
+    /// plain `verify` skips (scan hsf_3836654a, W3C assertion steps 9–10):
+    ///
+    /// * `C.origin` must equal `expected_origin`
+    /// * the rpIdHash in authData must equal SHA-256 of `expected_rp_id`
+    ///
+    /// The contract's composed `SigningStandard` path still routes through
+    /// `verify` (no RP config in contract storage yet — migrating requires a
+    /// global-contract republish; tracked in REVIEW.md). New integrations
+    /// MUST call this variant.
+    pub fn verify_bound(
+        &self,
+        message: impl AsRef<[u8]>,
+        public_key: &A::PublicKey,
+        user_verification: UserVerification,
+        expected_origin: &str,
+        expected_rp_id: &str,
+    ) -> bool {
+        let Ok(c) = serde_json::from_str::<CollectedClientData>(&self.client_data_json) else {
+            return false;
+        };
+        // 9. Verify that the value of C.origin matches the Relying Party origin.
+        if c.typ != ClientDataType::Get || c.origin != expected_origin {
+            return false;
+        }
+        // 10. Verify that the rpIdHash in authData is the SHA-256 hash of the
+        // expected RP ID.
+        if self.authenticator_data.len() < 37
+            || self.authenticator_data[0..32] != env::sha256_array(expected_rp_id.as_bytes())[..]
+        {
+            return false;
+        }
+        self.verify(message, public_key, user_verification)
+    }
+
     #[allow(clippy::identity_op)]
     const AUTH_DATA_FLAGS_UP: u8 = 1 << 0;
     const AUTH_DATA_FLAGS_UV: u8 = 1 << 2;
