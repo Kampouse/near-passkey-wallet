@@ -22,13 +22,15 @@
     "bs58": "^6.0.0",
     "ethers": "^6.13.0",
     "lucide-react": "^1.16.0",
-    "near-api-js": "^5.1.0",
     "near-kit": "^0.14.0",
     "nostr-tools": "^2.23.3",
     "qrcode.react": "^4.2.0",
     "@noble/curves": "^2.0.1",
     "@noble/hashes": "^2.0.1",
     "tweetnacl": "^1.0.3"
+  },
+  "overrides": {
+    "tar": "^8.0.2"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.0",
