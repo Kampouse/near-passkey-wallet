@@ -28,7 +28,19 @@ export async function submitViaRelay(
   // session key is local-only until synced — unrostered submits 403 here and
   // every value action silently dies after the passkey prompt. Sync once per
   // keypair (the passkey gate already ran by the time we reach this code).
-  const syncFlag = `session_key_synced:${Array.from(kp.secretKey).join(',')}`;
+  // The sync flag name must NOT embed the raw secret (CWE-312, scan
+  // hsf_6ce28cbf): it used to be `session_key_synced:<secret bytes>` — the
+  // private key sat in localStorage as plaintext key material forever, never
+  // cleaned up. Hash it instead, and sweep legacy plaintext-flag entries.
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith('session_key_synced:') && k.includes(',')) {
+      localStorage.removeItem(k);
+      console.warn('[relay] removed legacy plaintext sync flag (secret was in flag name)');
+    }
+  }
+  const secretDigest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(Array.from(kp.secretKey).join(',')));
+  const syncFlag = `session_key_synced:${Array.from(new Uint8Array(secretDigest)).slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('')}`;
   if (!localStorage.getItem(syncFlag)) {
     try {
       const { uiLog } = await import('../lib/uilog');
