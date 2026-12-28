@@ -51,6 +51,10 @@ const pending = new Map()
 const results = { responses: [] }
 
 function handle(evt) {
+  // Only the bunker we asked is a valid sender (scan hsf_5c4941f0: NIP-44
+  // decrypts fine for ANY peer's conversation key, so "it decrypted" is not
+  // sender auth — pin the bunker pubkey or a stranger can feed us keys).
+  if (evt.pubkey !== bunkerHex) return
   let dec
   try { dec = nip44.decrypt(skBytes, evt.pubkey, evt.content) } catch { return }
   let msg

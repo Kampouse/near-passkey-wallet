@@ -33,7 +33,7 @@ export function loadOrCreateAgentKey(path, { ephemeral = false } = {}) {
     return new Uint8Array(sk)
   }
   const sk = generateSecretKey()
-  if (!ephemeral) writeFileSync(path, JSON.stringify({ sk: Array.from(sk), pub: getPublicKey(sk) }))
+  if (!ephemeral) writeFileSync(path, JSON.stringify({ sk: Array.from(sk), pub: getPublicKey(sk) }), { mode: 0o600 })
   return sk
 }
 
