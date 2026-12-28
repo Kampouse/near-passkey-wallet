@@ -378,7 +378,27 @@ export default {
         if (name.includes('.') || name.length > 64 || name.length < 2) {
           return jsonRes({ error: 'Invalid name (2-64 chars, no dots)' }, 400);
         }
-        const hash = code_hash || 'auto'; // if not provided, will need to look up
+        // Provisioning installs the relay's scoped FC key onto a fresh account
+        // — unmetered anonymous calls invite sponsorship abuse, so rate-limit
+        // like the other provisioning endpoints.
+        if (!rateLimit(request, 'create-wallet-global', 3, 300_000)) {
+          return jsonRes({ error: 'Rate limited — try again later' }, 429);
+        }
+
+        let hash = code_hash;
+        if (!hash) {
+          // 'auto' (default): the global code hash IS the SHA-256 of the
+          // deployed wasm — resolve it from the same pinned bytes that
+          // /deploy-global-contract publishes. On-chain UseGlobalContract
+          // fails with a clear error if that hash was never deployed.
+          const wasmRes = await fetch('https://82c1bd11.near-passkey-wallet.pages.dev/wallet-p256.wasm');
+          if (!wasmRes.ok) throw new Error(`Failed to fetch WASM: ${wasmRes.status}`);
+          const buf = await wasmRes.arrayBuffer();
+          hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buf))).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+        if (!/^[0-9a-f]{64}$/.test(hash)) {
+          return jsonRes({ error: 'code_hash must be 64 hex chars (or omit for auto)' }, 400);
+        }
 
         const { seed, pubKey, accountId } = await getIdentity(env);
         const newAccountId = `${name}.testnet`;
@@ -456,12 +476,40 @@ export default {
 
         const addKeyResult = await signAndSendRaw(RPC_URL, seed, buildAddFCTx(accountId, pubKey, nonce3, blockHash3, newAccountId, pubKey, 5_000_000_000_000_000_000_000_000n, ['w_execute_signed', 'w_execute_session']));
 
+        // Step 5: remove the relay's temporary full-access key. The helper
+        // provisioned the account with it; leaving it was the root cause of
+        // scan_bc936b68 finding #9 (relay FAK on every provisioned wallet).
+        // The wallet ends with exactly two keys: the user passkey (FAK) and
+        // the scoped relay function-call key.
+        const [accessKey4, block4] = await Promise.all([
+          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
+          rpc(RPC_URL, 'block', { finality: 'final' }),
+        ]);
+        const nonce4 = BigInt(accessKey4.nonce) + 1n;
+        const blockHash4 = base58Decode(block4.header.hash);
+        // Deleting a key in a tx signed by that same key is allowed — the
+        // signature is verified before the actions apply.
+        const deleteFakTxBytes = cat(
+          borshStr(accountId),
+          new Uint8Array([0]),
+          pubKey,
+          u64(nonce4),
+          borshStr(newAccountId),
+          blockHash4,
+          u32(1),
+          new Uint8Array([6]),        // Action 6 = DeleteKey
+          new Uint8Array([0]),        // PublicKey enum: 0 = ed25519
+          pubKey,                     // the relay's own (temporary) FAK
+        );
+        const deleteFakResult = await signAndSendRaw(RPC_URL, seed, deleteFakTxBytes);
+
         return jsonRes({
           account_id: newAccountId,
           code_hash: hash,
           install_tx: installResult,
           init_tx: initResult,
           add_key_tx: addKeyResult,
+          delete_fak_tx: deleteFakResult,
         });
       } catch (err) {
         return jsonRes({ error: `create-wallet-global: ${err.message}` }, 500);
@@ -477,6 +525,9 @@ export default {
         if (!name || !public_key) return jsonRes({ error: 'Missing name or public_key' }, 400);
         if (name.includes('.') || name.length > 64 || name.length < 2) {
           return jsonRes({ error: 'Invalid name (2-64 chars, no dots)' }, 400);
+        }
+        if (!rateLimit(request, 'create-root', 3, 300_000)) {
+          return jsonRes({ error: 'Rate limited — try again later' }, 429);
         }
 
         // On testnet, use the helper API to create the account
@@ -629,40 +680,8 @@ export default {
       }
     }
 
-    // ── Deploy global contract (NEP-496) ────────────────────
-    // POST /deploy-global-contract
-    // Deploys WASM once — all wallet accounts reference by code hash
-    if (url.pathname === '/deploy-global-contract' && request.method === 'POST') {
-      try {
-        const { seed, pubKey } = await getIdentity(env);
-        const accountId = `ed25519:${base58Encode(pubKey)}`;
-
-        const wasmRes = await fetch('https://82c1bd11.near-passkey-wallet.pages.dev/wallet-p256.wasm');
-        if (!wasmRes.ok) throw new Error(`Failed to fetch WASM: ${wasmRes.status}`);
-        const wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
-
-        const [accessKey, block] = await Promise.all([
-          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: env.RELAY_ACCOUNT_ID, public_key: accountId }),
-          rpc(RPC_URL, 'block', { finality: 'final' }),
-        ]);
-
-        const nonce = BigInt(accessKey.nonce) + 1n;
-        const blockHash = base58Decode(block.header.hash);
-
-        const txBytes = buildGlobalDeployTx(env.RELAY_ACCOUNT_ID, pubKey, nonce, blockHash, wasmBytes);
-        const result = await signAndSendRaw(RPC_URL, seed, txBytes);
-
-        return jsonRes({
-          signer: env.RELAY_ACCOUNT_ID,
-          wasm_size: wasmBytes.length,
-          tx_hash: result.transaction?.hash,
-          code_hash: result.transaction?.outcome?.status?.SuccessValue || 'pending',
-          status: 'deployed',
-        });
-      } catch (err) {
-        return jsonRes({ error: `deploy-global: ${err.message}` }, 500);
-      }
-    }
+    // (Dead second /deploy-global-contract handler removed — the live,
+    // DEPLOY_TOKEN-gated one above already handles this route.)
 
     // ── Create wallet via factory (subaccount) ──────────────
     // POST /create-subaccount { name, public_key }
