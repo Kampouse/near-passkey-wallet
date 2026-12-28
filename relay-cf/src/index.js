@@ -114,7 +114,7 @@ function buildGlobalDeployTx(signerId, pubKeyBytes, nonce, blockHash, wasmBytes)
 // AddKey action: Action enum variant 5
 // AddKey { public_key: PublicKey, access_key: AccessKey }
 // AccessKey { nonce: u64, permission: AccessKeyPermission }
-// AccessKeyPermission::FunctionCall = variant 1
+// AccessKeyPermission::FunctionCall = 0, ::FullAccess = 1
 // FunctionCallPermission { allowance: Option<u128>, receiver_id: String, method_names: Vec<String> }
 function buildAddFCTx(signerId, signerPubKeyBytes, nonce, blockHash, receiverId, newPubKeyBytes, allowance, methodNames) {
   const methodsPayload = cat(...methodNames.map(m => borshStr(m)));
