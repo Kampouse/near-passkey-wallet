@@ -52,3 +52,14 @@ Silence over noise: only flag what a changed line introduces.
   unknown kinds throw, nothing passes through unmapped.
 - Amounts arrive as strings and become `BigInt` in the mapper only; no
   `parseFloat` on yocto amounts.
+
+## Accepted / tracked gaps (post-scan triage 2026-12-28)
+- Bunker session key lives in localStorage and syncs to the DO
+  (hsf_d1a486a43a) — by design, see Configuration section above.
+- WebAuthn contract path uses unbound verify(); verify_bound() exists
+  in the crate but wiring RP origin/rpId into contract storage requires
+  a global-contract republish (44.59 NEAR) — hsf_3836654a residual.
+- chrono stays in the wasm graph (RUSTSEC-2026-0543) — no fixed
+  version exists upstream; accepted until upstream releases.
+- serde_with <3.21 moderate fix blocked by repo rust-toolchain 1.86;
+  remaining OSV hits are host/dev-tree only, none in the wasm binary.
