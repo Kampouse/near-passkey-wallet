@@ -126,11 +126,16 @@ export interface NearTxRequest {
   actions: NearTxAction[]
 }
 
-/// True when NO action carries value — pure calls the wallet executes for gas only.
-/// These auto-execute without human approval (tier-1): the wallet risks nothing
-/// but a bounded gas fee, and cannot lose assets with zero attached deposit.
+/// True when NO action carries value and NO action can move held assets —
+/// pure bookkeeping the wallet executes for gas only. FunctionCall never
+/// auto-executes: zero attached deposit ≠ zero consequence, because a
+/// zero-deposit call can move tokens the wallet already holds (swap,
+/// remove_liquidity, ft_transfer_call) purely through its args
+/// (scan scan_bc936b68, tier-1 auto-exec finding). Everything else —
+/// every FunctionCall, every Transfer — requires the approval sheet.
 export function isZeroValueRequest(req: NearTxRequest): boolean {
   return (req.actions ?? []).every(a => {
+    if (a.action === 'function_call' || a.action === 'FunctionCall') return false
     const zero = (v?: string) => !v || v === '0' || /^0+$/.test(v)
     return a.action !== 'Transfer' && zero(a.deposit) && zero(a.amount)
   })

@@ -6,3 +6,8 @@ defuse-wallet*.wasm
 defuse-global-deployer.wasm
 wallet.wasm
 .DS_Store
+# Local key material — never commit (scan_bc936b68 finding #12)
+.agent-key.json
+**/.agent-key.json
+**/bunker-keys.json
+keys_dump.json

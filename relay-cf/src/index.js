@@ -211,6 +211,27 @@ async function signAndSendRaw(rpcUrl, seed, txBytes) {
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
 function jsonRes(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...CORS } }); }
 
+// Best-effort per-IP rate limiter for fund-moving endpoints. Isolate-local
+// (not durable), so it is a speed bump, not a hard quota — but provisioning
+// spends used to be completely unmetered (scan scan_bc936b68 finding #10).
+function rateLimit(request, bucket, maxHits, windowMs) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const g = globalThis;
+  g.__rl = g.__rl || new Map();
+  const key = bucket + ':' + ip;
+  const now = Date.now();
+  const hits = (g.__rl.get(key) || []).filter(t => now - t < windowMs);
+  if (hits.length >= maxHits) { g.__rl.set(key, hits); return false; }
+  hits.push(now);
+  g.__rl.set(key, hits);
+  if (g.__rl.size > 1000) {
+    for (const [k, ts] of g.__rl) {
+      if (!ts.length || now - ts[ts.length - 1] > windowMs) g.__rl.delete(k);
+    }
+  }
+  return true;
+}
+
 // ─── Get relay identity ─────────────────────────────────────
 async function getIdentity(env) {
   const keyStr = env.RELAY_PRIVATE_KEY;
@@ -238,6 +259,10 @@ export default {
       '/upgrade-wallet',
       '/deploy-wallet',
       '/deploy-global-contract',
+      // Debug/probe endpoints that also sign with the relay key (scan
+      // scan_bc936b68 findings #9/#11): no public surface, operator only.
+      '/debug-tx',
+      '/mpc-sign',
     ]);
     if (SIGNING_PATHS.has(url.pathname)) {
       const expected = env.DEPLOY_TOKEN || '';
@@ -270,26 +295,20 @@ export default {
         const nonce = BigInt(accessKey.nonce) + 1n;
         const blockHash = base58Decode(block.header.hash);
         
-        // Build and submit the deploy tx with REAL wasm
+        // Build the deploy tx and return its size WITHOUT signing or sending.
+        // This endpoint previously signed with the relay seed and broadcast a
+        // DeployContract for any caller-supplied account_id — an anonymous
+        // code-replacement primitive on any account holding the relay key
+        // (scan scan_bc936b68 finding #11). Signing/broadcast happens only in
+        // the DEPLOY_TOKEN-gated deploy endpoints now.
         const txBytes = buildDeployTx(account_id, pubKey, nonce, blockHash, account_id, wasmBytes);
-        const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', txBytes));
-        const sig = await sign(hash, seed);
-        const signedBytes = cat(txBytes, new Uint8Array([0]), sig);
-        
-        let deployResult;
-        try {
-          deployResult = await rpc(RPC_URL, 'broadcast_tx_commit', [b64encode(signedBytes)]);
-        } catch (e) {
-          deployResult = { rpcError: e.message };
-        }
-        
+
         return jsonRes({
           wasmSize: wasmBytes.length,
           wasmHeader: header,
           wasmSha256: hashHex.slice(0, 16),
           txBytesLen: txBytes.length,
-          signedLen: signedBytes.length,
-          deployResult,
+          txBase64: b64encode(txBytes),
         });
       } catch (err) {
         return jsonRes({ error: err.message, stack: err.stack?.slice(0,200) }, 500);
@@ -650,22 +669,29 @@ export default {
     // WASM fetched from static hosting
     if (url.pathname === '/create-subaccount' && request.method === 'POST') {
       try {
-        const { name, public_key, wasm_base64 } = await request.json();
+        const { name, public_key } = await request.json();
         if (!name || !public_key) {
           return jsonRes({ error: 'Missing name or public_key' }, 400);
+        }
+        if (name.includes('.') || name.length > 64 || name.length < 2) {
+          return jsonRes({ error: 'Invalid name (2-64 chars, no dots)' }, 400);
+        }
+        // Provisioning moves relay funds (1 NEAR deposit per call) and this
+        // endpoint used to be anonymous AND unmetered (scan scan_bc936b68
+        // finding #10). Per-IP rate limit raises the cost of draining it.
+        if (!rateLimit(request, 'create-subaccount', 3, 300_000)) {
+          return jsonRes({ error: 'Rate limited — try again later' }, 429);
         }
 
         const { seed, pubKey, accountId } = await getIdentity(env);
 
-        // Get WASM bytes
-        let wasmBytes;
-        if (wasm_base64) {
-          wasmBytes = b64decode(wasm_base64);
-        } else {
-          const wasmRes = await fetch('https://82c1bd11.near-passkey-wallet.pages.dev/wallet-p256.wasm');
-          if (!wasmRes.ok) throw new Error(`Failed to fetch WASM: ${wasmRes.status}`);
-          wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
-        }
+        // WASM always comes from our own pinned URL. The caller-supplied
+        // wasm_base64 field (still sent by the SPA for compatibility) is
+        // ignored — accepting it let anyone have the relay pay to deploy
+        // arbitrary contract bytes under a factory subaccount.
+        const wasmRes = await fetch('https://82c1bd11.near-passkey-wallet.pages.dev/wallet-p256.wasm');
+        if (!wasmRes.ok) throw new Error(`Failed to fetch WASM: ${wasmRes.status}`);
+        const wasmBytes = new Uint8Array(await wasmRes.arrayBuffer());
 
         // Call factory.create_wallet(name, public_key, wasm)
         // Args are JSON: { name, public_key, wasm: [bytes] }
@@ -803,8 +829,16 @@ export default {
     if (url.pathname === '/relay' && request.method === 'POST') {
       try {
         const bodyRaw = await request.text();
-        const { args_base64, receiver_id, method_name, wallet_account_id } = JSON.parse(bodyRaw);
+        const { args_base64, method_name, wallet_account_id } = JSON.parse(bodyRaw);
         if (!args_base64) return jsonRes({ error: 'Missing args_base64' }, 400);
+        // Only the two wallet-contract entrypoints are ever signed here. This
+        // endpoint previously signed any caller-chosen method/receiver pair —
+        // with a relay-held full-access key that was an arbitrary transaction
+        // primitive on every provisioned wallet (scan scan_bc936b68 finding
+        // #9). Receiver is forced to the wallet contract itself.
+        if (method_name !== 'w_execute_session' && method_name !== 'w_execute_signed') {
+          return jsonRes({ error: 'method_name must be w_execute_session or w_execute_signed' }, 400);
+        }
 
         // Single-flight: identical submissions collapse into the first result
         // (double-delivery / multi-boot races → no nonce collisions).
@@ -843,8 +877,8 @@ export default {
         }
 
         // For w_execute_signed: sign as the wallet account (needs FC key on wallet)
-        const receiver = receiver_id || walletId;
-        const method = method_name || 'w_execute_signed';
+        const receiver = walletId;
+        const method = method_name;
         const result = await signAndBroadcast(RPC_URL, walletId, seed, pubKey, receiver, method, argsBytes, 300_000_000_000_000n, 1n);
 
         // Decode SuccessValue — now returns the MPC signature inline (no more promise.detach)
@@ -863,6 +897,16 @@ export default {
         });
         })();
         __g.__flights.set(flightKey, { t: Date.now(), p });
+        // Bound the flight map (scan scan_bc936b68 finding #17): it grew
+        // unbounded per distinct caller input — a memory-exhaustion vector.
+        if (__g.__flights.size > 500) {
+          const overflow = __g.__flights.size - 500;
+          let i = 0;
+          for (const k of __g.__flights.keys()) {
+            if (i++ >= overflow) break;
+            __g.__flights.delete(k);
+          }
+        }
         return await p;
       } catch (err) {
         return jsonRes({ error: err.message }, 500);

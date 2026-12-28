@@ -36,7 +36,11 @@ function u128(v) {
 function string(s) { const e = new TextEncoder().encode(s); return cat(u32(e.length), e); }
 function bytes(a) { return cat(u32(a.length), a); }
 
-const rawKey = base58Decode('3DbaQ1phbGcMsana4geJWkKAepe8bLx5g4FfngYcquLEK1QdpoHNjRGsdmLZfNnoGkzMwDmk2ct6g5ypvHzj2jsk');
+// Committed secret key removed (scan scan_bc936b68 finding #12).
+// Rotation of the live account is a separate operator action.
+const rawKeyB58 = process.env.RELAY_PRIVATE_KEY;
+if (!rawKeyB58) throw new Error('set RELAY_PRIVATE_KEY (base58 ed25519 secret key) to run this bench');
+const rawKey = base58Decode(rawKeyB58);
 const seed = rawKey.length === 32 ? rawKey : rawKey.slice(0, 32);
 const pubKey = await getPublicKey(seed);
 

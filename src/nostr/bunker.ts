@@ -246,6 +246,9 @@ export class Nip46Bunker {
             await this.sendResponse(event, id, result)
             return
           }
+          // Tier-1 no longer covers function_call at any deposit (scan
+          // scan_bc936b68): a zero-deposit call can move held tokens via args.
+          console.log('[NIP-46] sign_near_tx not zero-value-safe — sending to approval sheet')
         } catch { /* fall through to human approval on parse failure */ }
       }
       
