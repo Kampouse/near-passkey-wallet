@@ -213,13 +213,16 @@ async function signAndSendRaw(rpcUrl, seed, txBytes) {
 async function sendWithNonceRetry(rpcUrl, seed, accountId, pubKeyB58, buildTxBytes, attempts = 4) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
-    const [ak, block] = await Promise.all([
-      rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-      rpc(rpcUrl, 'block', { finality: 'final' }),
-    ]);
-    const nonce = BigInt(ak.nonce) + 1n;
-    const blockHash = base58Decode(block.header.hash);
+    // The nonce/block fetch itself is inside the retry: right after the
+    // helper creates the account, its bootstrap key can take a block or two
+    // to land, and view_access_key fails with UNKNOWN_ACCOUNT until then.
     try {
+      const [ak, block] = await Promise.all([
+        rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
+        rpc(rpcUrl, 'block', { finality: 'final' }),
+      ]);
+      const nonce = BigInt(ak.nonce) + 1n;
+      const blockHash = base58Decode(block.header.hash);
       return await signAndSendRaw(rpcUrl, seed, buildTxBytes(nonce, blockHash));
     } catch (err) {
       lastErr = err;
