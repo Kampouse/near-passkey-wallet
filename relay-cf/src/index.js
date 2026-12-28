@@ -426,6 +426,14 @@ export default {
 
         const { seed, pubKey, accountId } = await getIdentity(env);
         const newAccountId = `${name}.testnet`;
+        // Sponsor function-call key for /relay's w_execute_signed path,
+        // deterministically derived from the relay seed (no second stored
+        // secret). It cannot be the relay's main pub: the helper just put
+        // that on the fresh account as its bootstrap FAK, and nearcore
+        // rejects adding an existing key (AddKeyAlreadyExists).
+        const sponsorSeed = new Uint8Array(await crypto.subtle.digest('SHA-256',
+          cat(seed, new TextEncoder().encode('npw-sponsor-v1'))));
+        const sponsorPub = new Uint8Array(await getPublicKey(sponsorSeed));
 
         // Check if account exists
         try {
@@ -445,11 +453,16 @@ export default {
           return jsonRes({ error: `Failed to create account: ${err}` }, 500);
         }
 
-        // Step 2: Install global contract on the new account
-        // Step 2: UseGlobalContract (NEP-496) + add the user's passkey as FAK
+        // Step 2: UseGlobalContract (NEP-496) + add the user's passkey as FAK.
+        // nearcore rule (runtime actions.rs check_actor_permissions): AddKey,
+        // DeleteKey, DeployGlobalContract and UseGlobalContract require the
+        // receipt predecessor to equal the receiver — so every provisioning
+        // tx here must be signed BY the wallet account itself (the helper
+        // registered the relay pub on it). Signing as the relay account
+        // fails with ActorNoPermission.
         const codeHashBytes = new Uint8Array(hash.match(/.{2}/g).map(h => parseInt(h, 16)));
-        const installResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) => cat(
-          borshStr(accountId),
+        const installResult = await sendWithNonceRetry(RPC_URL, seed, newAccountId, pubKeyB58, (nonce, blockHash) => cat(
+          borshStr(newAccountId),
           new Uint8Array([0]),
           pubKey,
           u64(nonce),
@@ -470,12 +483,14 @@ export default {
 
         // Step 3: Call w_init on the new account to set passkey public key
         const initArgs = JSON.stringify({ public_key });
-        const initResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) =>
-          buildTx(accountId, pubKey, nonce, blockHash, newAccountId, 'w_init', new TextEncoder().encode(initArgs), 300_000_000_000_000n, 0n));
+        const initResult = await sendWithNonceRetry(RPC_URL, seed, newAccountId, pubKeyB58, (nonce, blockHash) =>
+          buildTx(newAccountId, pubKey, nonce, blockHash, newAccountId, 'w_init', new TextEncoder().encode(initArgs), 300_000_000_000_000n, 0n));
 
-        // Step 4: Add relay FC key for gas sponsorship
-        const addKeyResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) =>
-          buildAddFCTx(accountId, pubKey, nonce, blockHash, newAccountId, pubKey, 5_000_000_000_000_000_000_000_000n, ['w_execute_signed', 'w_execute_session']));
+        // Step 4: Add the sponsor FC key (scoped to the wallet's own
+        // w_execute_signed/w_execute_session, 5 NEAR allowance) — the key
+        // /relay later uses for wallet txs.
+        const addKeyResult = await sendWithNonceRetry(RPC_URL, seed, newAccountId, pubKeyB58, (nonce, blockHash) =>
+          buildAddFCTx(newAccountId, pubKey, nonce, blockHash, newAccountId, sponsorPub, 5_000_000_000_000_000_000_000_000n, ['w_execute_signed', 'w_execute_session']));
 
         // Step 5: remove the relay's temporary full-access key. The helper
         // provisioned the account with it; leaving it was the root cause of
@@ -484,8 +499,8 @@ export default {
         // the scoped relay function-call key.
         // Deleting a key in a tx signed by that same key is allowed — the
         // signature is verified before the actions apply.
-        const deleteFakResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) => cat(
-          borshStr(accountId),
+        const deleteFakResult = await sendWithNonceRetry(RPC_URL, seed, newAccountId, pubKeyB58, (nonce, blockHash) => cat(
+          borshStr(newAccountId),
           new Uint8Array([0]),
           pubKey,
           u64(nonce),
@@ -889,10 +904,21 @@ export default {
           });
         }
 
-        // For w_execute_signed: sign as the wallet account (needs FC key on wallet)
+        // For w_execute_signed: sign as the wallet account with the sponsor
+        // FC key (derived the same way /create-wallet-global provisions it).
+        // Wallets provisioned before the sponsor-key derivation carry the
+        // relay's main pub as their FC key — fall back to that.
         const receiver = walletId;
         const method = method_name;
-        const result = await signAndBroadcast(RPC_URL, walletId, seed, pubKey, receiver, method, argsBytes, 300_000_000_000_000n, 1n);
+        const sponsorSeed = new Uint8Array(await crypto.subtle.digest('SHA-256',
+          cat(seed, new TextEncoder().encode('npw-sponsor-v1'))));
+        const sponsorPub = new Uint8Array(await getPublicKey(sponsorSeed));
+        let result;
+        try {
+          result = await signAndBroadcast(RPC_URL, walletId, sponsorSeed, sponsorPub, receiver, method, argsBytes, 300_000_000_000_000n, 1n);
+        } catch (e) {
+          result = await signAndBroadcast(RPC_URL, walletId, seed, pubKey, receiver, method, argsBytes, 300_000_000_000_000n, 1n);
+        }
 
         // Decode SuccessValue — now returns the MPC signature inline (no more promise.detach)
         let returnValue = null;
