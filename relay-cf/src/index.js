@@ -216,10 +216,12 @@ async function sendWithNonceRetry(rpcUrl, seed, accountId, pubKeyB58, buildTxByt
     // The nonce/block fetch itself is inside the retry: right after the
     // helper creates the account, its bootstrap key can take a block or two
     // to land, and view_access_key fails with UNKNOWN_ACCOUNT until then.
+    // 'optimistic' reads the latest processed block — replicas serving
+    // 'final' trailed several blocks behind the helper receipt in practice.
     try {
       const [ak, block] = await Promise.all([
-        rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-        rpc(rpcUrl, 'block', { finality: 'final' }),
+        rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'optimistic', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
+        rpc(rpcUrl, 'block', { finality: 'optimistic' }),
       ]);
       const nonce = BigInt(ak.nonce) + 1n;
       const blockHash = base58Decode(block.header.hash);
@@ -228,7 +230,7 @@ async function sendWithNonceRetry(rpcUrl, seed, accountId, pubKeyB58, buildTxByt
       lastErr = err;
       const msg = String(err.message || err);
       if (!/InvalidNonce|InvalidAccessKey|UNKNOWN_ACCOUNT/i.test(msg)) throw err;
-      await new Promise(r => setTimeout(r, 2500 * (i + 1)));
+      await new Promise(r => setTimeout(r, 2000 * (i + 1)));
     }
   }
   throw lastErr;
