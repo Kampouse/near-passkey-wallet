@@ -29,7 +29,10 @@ Silence over noise: only flag what a changed line introduces.
 - Only `path: 'nep667'` wallets mount a restored session; MPC-era saved state
   must not reach the dashboard.
 - localStorage wallet state carries no private key material; agent keys stay
-  in IndexedDB, non-extractable.
+  in IndexedDB, non-extractable. Known exception (scan hsf_d1a486a43a, low,
+  by design): the bunker nostr session key lives under `nostr_session_key`
+  and syncs to the DO; the per-key sync flag carries only a truncated
+  sha256 of the secret, never the secret itself (hsf_6ce28cbf, fixed).
 
 ## Configuration (WSTG-CONF)
 
