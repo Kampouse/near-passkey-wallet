@@ -66,10 +66,7 @@ pub enum Error {
     SessionKeyAlreadyExists(String),
 
     #[error("session TTL too long: requested {requested}s, max is {max}s")]
-    SessionTtlTooLong {
-        requested: u32,
-        max: u32,
-    },
+    SessionTtlTooLong { requested: u32, max: u32 },
 
     #[error("backup key already set")]
     BackupKeyAlreadySet,

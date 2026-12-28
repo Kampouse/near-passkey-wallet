@@ -119,6 +119,7 @@ container_build_command = [
 
 [dev-dependencies]
 arbitrary = { workspace = true, features = ["derive"] }
+chrono.workspace = true
 defuse-test-utils.workspace = true
 near-sdk = { workspace = true, features = ["arbitrary", "deterministic-account-ids", "unit-testing"] }
 rand.workspace = true

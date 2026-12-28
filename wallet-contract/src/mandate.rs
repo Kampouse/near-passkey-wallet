@@ -135,10 +135,10 @@ mod tests {
     #[test]
     fn parse_ft_transfer_args_rejects_missing_fields() {
         assert!(crate::contract::parse_ft_transfer_args(br#"{}"#).is_none());
-        assert!(crate::contract::parse_ft_transfer_args(
-            br#"{"receiver_id":"kampy.testnet"}"#
-        )
-        .is_none());
+        assert!(
+            crate::contract::parse_ft_transfer_args(br#"{"receiver_id":"kampy.testnet"}"#)
+                .is_none()
+        );
     }
 
     #[test]

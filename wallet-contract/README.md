@@ -10,7 +10,10 @@ near-intents project with session key support added.
 - **Passkey auth** (P-256 via WebAuthn) — `w_execute_signed`
 - **Session keys** (ed25519) — `w_execute_session` — bypass FaceID for faster signing
 - **CreateSession / RevokeSession** — manage session keys (requires passkey auth)
-- **Extensions** — `w_execute_extension` for composable ops
+- **Extensions** — `w_execute_extension` for composable ops. Extensions are
+  owner-trusted: they are added/removed only via passkey-signed ops
+  (`w_execute_signed`), never by session keys — a session that could enable an
+  extension would gain an execution path with no mandate enforcement.
 
 ## Session Key Flow
 

@@ -5,8 +5,8 @@ mod arbitrary;
 #[cfg(feature = "contract")]
 pub mod contract;
 mod error;
-pub mod mandate;
 mod events;
+pub mod mandate;
 mod nonces;
 mod request;
 pub mod signature;
@@ -73,14 +73,12 @@ pub trait Wallet {
     ///
     /// The session key is identified by `session_key_id`, and the
     /// `signature` is a base58-encoded ed25519 signature over `msg.hash()`.
-    /// Only "safe" ops are allowed: AddExtension, RemoveExtension, Custom.
+    /// Only "safe" ops are allowed: RemoveExtension, Custom. `AddExtension`
+    /// is owner-only: the extension path (`w_execute_extension`) runs
+    /// requests without mandate enforcement, so a session key must never
+    /// be able to enable one.
     #[payable]
-    fn w_execute_session(
-        &mut self,
-        msg: RequestMessage,
-        session_key_id: String,
-        signature: String,
-    );
+    fn w_execute_session(&mut self, msg: RequestMessage, session_key_id: String, signature: String);
 
     /// Returns all session keys.
     fn w_session_keys(&self) -> BTreeMap<String, SessionKey>;

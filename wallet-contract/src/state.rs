@@ -5,12 +5,15 @@ use std::{
 
 use near_sdk::{
     AccountId, AccountIdRef, GlobalContractId,
-    borsh::{self, BorshSerialize, BorshDeserialize},
+    borsh::{self, BorshDeserialize, BorshSerialize},
     near,
     state_init::{StateInit, StateInitV1},
 };
 
-use crate::{Nonces, mandate::{Mandate, Spend}};
+use crate::{
+    Nonces,
+    mandate::{Mandate, Spend},
+};
 
 pub const STATE_KEY: &[u8] = b"";
 
@@ -69,14 +72,14 @@ pub struct State<PubKey> {
     /// Only one backup key allowed at a time.
     #[borsh(
         serialize_with = "serialize_backup_key",
-        deserialize_with = "deserialize_backup_key",
+        deserialize_with = "deserialize_backup_key"
     )]
     pub backup_key: Option<PubKey>,
 
     /// Set of used timeout-based nonces.
     #[borsh(
         serialize_with = "serialize_nonces",
-        deserialize_with = "deserialize_nonces",
+        deserialize_with = "deserialize_nonces"
     )]
     pub nonces: Nonces,
 
@@ -87,7 +90,7 @@ pub struct State<PubKey> {
     /// Migrated from old state: defaults to empty if missing during deserialization.
     #[borsh(
         serialize_with = "serialize_session_keys",
-        deserialize_with = "deserialize_session_keys",
+        deserialize_with = "deserialize_session_keys"
     )]
     pub session_keys: BTreeMap<String, SessionKey>,
 
@@ -95,7 +98,7 @@ pub struct State<PubKey> {
     /// Migrated from old state: defaults to empty if missing.
     #[borsh(
         serialize_with = "serialize_mandates",
-        deserialize_with = "deserialize_mandates",
+        deserialize_with = "deserialize_mandates"
     )]
     pub mandates: BTreeMap<String, Mandate>,
 
@@ -103,7 +106,7 @@ pub struct State<PubKey> {
     /// Migrated from old state: defaults to empty if missing.
     #[borsh(
         serialize_with = "serialize_mandate_spend",
-        deserialize_with = "deserialize_mandate_spend",
+        deserialize_with = "deserialize_mandate_spend"
     )]
     pub mandate_spend: BTreeMap<String, Spend>,
 }
@@ -221,7 +224,10 @@ fn deserialize_nonces<R: near_sdk::borsh::io::Read>(
 ) -> near_sdk::borsh::io::Result<Nonces> {
     let pending = PENDING_NONCE_PREFIX.swap(0xFF, Ordering::SeqCst);
     if pending != 0xFF {
-        let mut prefixed = PrefixReader { prefix: Some(pending), inner: reader };
+        let mut prefixed = PrefixReader {
+            prefix: Some(pending),
+            inner: reader,
+        };
         Nonces::deserialize_reader(&mut prefixed)
     } else {
         Nonces::deserialize_reader(reader)
