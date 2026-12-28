@@ -105,9 +105,16 @@ async function live() {
   console.log('RPC', RPC_URL, '| wallet', wid);
 
   // 1. Agent lane refusal, on-chain: ft_transfer is banned.
+  // Assert the refusal (scan hsf_2e5bad83) — printing the result without
+  // checking it let a lane that stopped enforcing pass silently.
   const a = vectors.agent;
   const payloadA = encodePayload(hexToU8(a.signed_hex), { agentSig: hexToU8(a.agent_sig_hex) });
-  console.log('agent ft_transfer dry-run   ->', await dryrun(wid, payloadA));
+  const ref = await dryrun(wid, payloadA);
+  console.log('agent ft_transfer dry-run   ->', ref);
+  if (!/refus|denied|reject|panic|trapped/i.test(JSON.stringify(ref))) {
+    console.error('✗ agent lane did NOT refuse ft_transfer — lane enforcement regressed');
+    process.exit(1);
+  }
 
   // 2. Owner lane, on-chain: the captured assertion verifies.
   const o = vectors.owner;
@@ -116,7 +123,12 @@ async function live() {
     clientDataJSON: o.client_data_json,
     sig: hexToU8(o.sig_hex),
   });
-  console.log('owner assertion dry-run     ->', await dryrun(wid, payloadO));
+  const own = await dryrun(wid, payloadO);
+  console.log('owner assertion dry-run     ->', own);
+  if (/refus|denied|reject|panic|trapped/i.test(JSON.stringify(own))) {
+    console.error('✗ owner assertion dry-run refused — valid assertion should verify');
+    process.exit(1);
+  }
 
   // 3. TS-native agent call: sign here, submit here — sets the nonce floor.
   const keyFile = process.env.AGENT_KEY_FILE || `${homedir()}/dev/passkey-wallet/agent_key.json`;

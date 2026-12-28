@@ -229,6 +229,12 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
       if (bytes.length !== 32) throw new Error('cloud exec key unavailable — is the DO awake?');
       const { base58Encode } = await import('../lib');
       const pk = 'ed25519:' + base58Encode(new Uint8Array(bytes));
+      // scan hsf_5ec995b9: make the FaceID-signed grant non-opaque — state the
+      // exact key, session id and TTL before the prompt, and flag a key swap
+      // since the last renewal (the DO could return a different key).
+      const prevReg = localStorage.getItem('cloud_exec_registered_pub');
+      if (prevReg && prevReg !== pk) uiLog('⚠ cloud exec key CHANGED since last renewal — verify before approving');
+      uiLog(`granting on-chain session "cloud-do" ttl=86400s key=${pk}`);
       // revoke only if the key still exists on-chain — revoking a deleted
       // key panics SessionKeyNotFound and reverts the whole tx
       const { getSessionKey } = await import('../lib');
@@ -241,6 +247,7 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
           ]
         : [{ op: 'create_session', session_key_id: 'cloud-do', public_key: pk, ttl_secs: 86400 }];
       const out = await wallet.cloudExecuteOps(ops);
+      localStorage.setItem('cloud_exec_registered_pub', pk);
       uiLog(`✅ cloud key renewed (24h): ${String(out.tx_hash).slice(0, 14)}…`);
     } catch (e: any) {
       uiLog(`❌ renew failed: ${String(e?.message ?? e).slice(0, 140)}`);
@@ -273,8 +280,20 @@ function CloudBunkerPanel({ wallet, bunkerRunning }: { wallet: any; bunkerRunnin
   useEffect(() => {
     const h = () => setUiLines(uiLogSnapshot());
     window.addEventListener(UILOG_EVENT, h);
-    (window as any).__bunkerKeyDebug = (info: any) =>
-      uiLog(`signer holds sk[${info.sk_len}] = {${info.sk_head}…}`);
+    (window as any).__bunkerKeyDebug = async (info: any) => {
+      // scan hsf_31b25ca4: raw key bytes must never reach the on-screen log —
+      // log a sha256 fingerprint (first 8 hex) instead of the bytes themselves.
+      let fp = 'n/a';
+      try {
+        const src = info.sk_hex ?? info.sk_head ?? '';
+        const bytes = typeof src === 'string' && src.includes(',')
+          ? Uint8Array.from(src.split(',').map(Number))
+          : new TextEncoder().encode(String(src));
+        const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        fp = Array.from(d.slice(0, 4)).map((b: number) => b.toString(16).padStart(2, '0')).join('');
+      } catch { /* keep n/a */ }
+      uiLog(`signer holds sk[${info.sk_len}] fingerprint:${fp}`);
+    };
     window.addEventListener(UILOG_EVENT, h);
     return () => window.removeEventListener(UILOG_EVENT, h);
   }, []);
@@ -655,8 +674,15 @@ export const DashboardScreen: React.FC = () => {
 
   const handleSendNear = () => {
     if (!nearSendTo || !nearSendAmount) return;
-    // Parse decimal string to yoctoNEAR without floating point
-    const parts = nearSendAmount.split('.');
+    // Parse decimal string to yoctoNEAR without floating point.
+    // Strict grammar (scan hsf_2c288d1c): BigInt('1e5') throws (sci-notation
+    // crash) and BigInt('-1') silently forwards a negative amount.
+    const amt = nearSendAmount.trim();
+    if (!/^\d+(\.\d{1,24})?$/.test(amt)) {
+      wallet.addLog(`invalid NEAR amount "${amt.slice(0, 24)}" — use plain decimals, no sign/exponent`);
+      return;
+    }
+    const parts = amt.split('.');
     const whole = parts[0] || '0';
     const frac = (parts[1] || '').padEnd(24, '0').slice(0, 24);
     const yocto = (BigInt(whole) * (10n ** 24n) + BigInt(frac)).toString();
@@ -863,7 +889,7 @@ export const DashboardScreen: React.FC = () => {
           <Card style={{ borderLeft: '3px solid var(--color-accent)', padding: 12, marginBottom: 12 }}>
             <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>{pendingTx.label || 'Payment Request'}</div>
             <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginBottom: 10 }}>
-              {pendingTx.amount} {pendingTx.chain.toUpperCase()} → <code style={{ fontSize: 11 }}>{shorten(pendingTx.to, 10, 6)}</code>
+              {pendingTx.amount} {pendingTx.chain.toUpperCase()} → <code style={{ fontSize: 11, wordBreak: 'break-all' }}>{pendingTx.to}</code>
             </div>
             <div style={{ display: 'flex', gap: 8 }}>
               <Button onClick={handleFillPending} style={{ flex: 1 }}>Pay</Button>

@@ -76,6 +76,7 @@ if (jsHex === wasmHex) {
   console.log('\n✗ MISMATCH!')
   console.log('JS length:', jsHex.length / 2)
   console.log('WASM length:', wasmHex.length / 2)
+  process.exit(1)
   
   // Find first difference
   const jsArr = Buffer.from(jsHex, 'hex')

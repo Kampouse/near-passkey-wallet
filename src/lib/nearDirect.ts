@@ -118,7 +118,10 @@ export async function directExecuteSession(
   const near = await createSessionNear(walletId, pubKeyBytes, stored.privateKey);
 
   // 1. Build inner RequestMessage (contract borsh format) and sign with session key
-  const nonce = Math.floor(Math.random() * 0xFFFFFFFF);
+  // CSPRNG nonce (scan hsf_3b321a60) — Math.random is not a randomness source.
+  const nonceArr = new Uint32Array(1);
+  crypto.getRandomValues(nonceArr);
+  const nonce = nonceArr[0];
   const createdAtTs = Math.floor(Date.now() / 1000);
   const createdAtRfc3339 = new Date().toISOString();
 
