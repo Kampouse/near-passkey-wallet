@@ -486,7 +486,11 @@ export default {
           new Uint8Array([1]), // AccessKeyPermission: FunctionCall = 0, FullAccess = 1
         ));
 
-        // Step 3: Call w_init on the new account to set passkey public key
+        // Step 3: Call w_init on the new account to set passkey public key.
+        // public_key format: 'p256:<base58 of the 33-byte SEC1 compressed
+        // key>' — the pinned webauthn-p256 build's w_init parses
+        // P256CompressedPublicKey; ed25519 strings fail with
+        // "Failed to parse public key".
         const initArgs = JSON.stringify({ public_key });
         const initResult = await sendWithNonceRetry(RPC_URL, seed, newAccountId, pubKeyB58, (nonce, blockHash) =>
           buildTx(newAccountId, pubKey, nonce, blockHash, newAccountId, 'w_init', new TextEncoder().encode(initArgs), 300_000_000_000_000n, 0n));
