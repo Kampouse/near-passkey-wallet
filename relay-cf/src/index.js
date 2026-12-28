@@ -130,7 +130,7 @@ function buildAddFCTx(signerId, signerPubKeyBytes, nonce, blockHash, receiverId,
     new Uint8Array([0]),         // PublicKey enum: 0 = ed25519
     newPubKeyBytes,              // 32 bytes
     u64(0n),                     // access_key.nonce
-    new Uint8Array([1]),         // AccessKeyPermission::FunctionCall = variant 1
+    new Uint8Array([0]),         // AccessKeyPermission::FunctionCall = 0 (FullAccess = 1)
     // allowance: Option<u128> = Some(1)
     new Uint8Array([1]),         // Some
     u128(BigInt(allowance)),
