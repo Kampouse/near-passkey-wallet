@@ -445,12 +445,12 @@ export default {
           codeHashBytes,
           // Action 0: CreateAccount (already created, but need to set up)
           // Actually just add the user's passkey as full access key
-          // Action 5: AddKey { public_key, access_key: { nonce: 0, permission: FullAccess = 0 } }
+          // Action 5: AddKey { public_key, access_key: { nonce: 0, permission: FullAccess = 1 } }
           new Uint8Array([5]),
           new Uint8Array([0]),  // PublicKey enum: 0 = ed25519
           base58Decode(public_key.replace('ed25519:', '')),
           u64(0n),             // access_key nonce
-          new Uint8Array([0]), // AccessKeyPermission: 0 = FullAccess
+          new Uint8Array([1]), // AccessKeyPermission: FunctionCall = 0, FullAccess = 1
         );
 
         const installResult = await signAndSendRaw(RPC_URL, seed, installTxBytes);
