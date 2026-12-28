@@ -207,6 +207,30 @@ async function signAndSendRaw(rpcUrl, seed, txBytes) {
   return rpc(rpcUrl, 'broadcast_tx_commit', [b64encode(signedBytes)]);
 }
 
+// Read nonce+block, build, sign, broadcast — and on a nonce/key race
+// (helper-created accounts land their key a block or two late) re-read and
+// rebuild instead of failing the whole provisioning run.
+async function sendWithNonceRetry(rpcUrl, seed, accountId, pubKeyB58, buildTxBytes, attempts = 4) {
+  let lastErr;
+  for (let i = 0; i < attempts; i++) {
+    const [ak, block] = await Promise.all([
+      rpc(rpcUrl, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
+      rpc(rpcUrl, 'block', { finality: 'final' }),
+    ]);
+    const nonce = BigInt(ak.nonce) + 1n;
+    const blockHash = base58Decode(block.header.hash);
+    try {
+      return await signAndSendRaw(rpcUrl, seed, buildTxBytes(nonce, blockHash));
+    } catch (err) {
+      lastErr = err;
+      const msg = String(err.message || err);
+      if (!/InvalidNonce|InvalidAccessKey|UNKNOWN_ACCOUNT/i.test(msg)) throw err;
+      await new Promise(r => setTimeout(r, 2500 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 // ─── CORS + response ────────────────────────────────────────
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type' };
 function jsonRes(data, status = 200) { return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json', ...CORS } }); }
@@ -422,16 +446,9 @@ export default {
         }
 
         // Step 2: Install global contract on the new account
-        const [accessKey, block] = await Promise.all([
-          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-          rpc(RPC_URL, 'block', { finality: 'final' }),
-        ]);
-        const nonce = BigInt(accessKey.nonce) + 1n;
-        const blockHash = base58Decode(block.header.hash);
-
-        // Action: UseGlobalContract (variant 10) { contract_identifier: GlobalContractIdentifier::CodeHash(32 bytes) }
+        // Step 2: UseGlobalContract (NEP-496) + add the user's passkey as FAK
         const codeHashBytes = new Uint8Array(hash.match(/.{2}/g).map(h => parseInt(h, 16)));
-        const installTxBytes = cat(
+        const installResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) => cat(
           borshStr(accountId),
           new Uint8Array([0]),
           pubKey,
@@ -443,65 +460,42 @@ export default {
           new Uint8Array([10]),
           new Uint8Array([0]),  // GlobalContractIdentifier::CodeHash = 0
           codeHashBytes,
-          // Action 0: CreateAccount (already created, but need to set up)
-          // Actually just add the user's passkey as full access key
           // Action 5: AddKey { public_key, access_key: { nonce: 0, permission: FullAccess = 1 } }
           new Uint8Array([5]),
           new Uint8Array([0]),  // PublicKey enum: 0 = ed25519
           base58Decode(public_key.replace('ed25519:', '')),
           u64(0n),             // access_key nonce
           new Uint8Array([1]), // AccessKeyPermission: FunctionCall = 0, FullAccess = 1
-        );
-
-        const installResult = await signAndSendRaw(RPC_URL, seed, installTxBytes);
+        ));
 
         // Step 3: Call w_init on the new account to set passkey public key
-        const [accessKey2, block2] = await Promise.all([
-          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-          rpc(RPC_URL, 'block', { finality: 'final' }),
-        ]);
-        const nonce2 = BigInt(accessKey2.nonce) + 1n;
-        const blockHash2 = base58Decode(block2.header.hash);
-
         const initArgs = JSON.stringify({ public_key });
-        const initResult = await signAndSendRaw(RPC_URL, seed, buildTx(accountId, pubKey, nonce2, blockHash2, newAccountId, 'w_init', new TextEncoder().encode(initArgs), 300_000_000_000_000n, 0n));
+        const initResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) =>
+          buildTx(accountId, pubKey, nonce, blockHash, newAccountId, 'w_init', new TextEncoder().encode(initArgs), 300_000_000_000_000n, 0n));
 
         // Step 4: Add relay FC key for gas sponsorship
-        const [accessKey3, block3] = await Promise.all([
-          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-          rpc(RPC_URL, 'block', { finality: 'final' }),
-        ]);
-        const nonce3 = BigInt(accessKey3.nonce) + 1n;
-        const blockHash3 = base58Decode(block3.header.hash);
-
-        const addKeyResult = await signAndSendRaw(RPC_URL, seed, buildAddFCTx(accountId, pubKey, nonce3, blockHash3, newAccountId, pubKey, 5_000_000_000_000_000_000_000_000n, ['w_execute_signed', 'w_execute_session']));
+        const addKeyResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) =>
+          buildAddFCTx(accountId, pubKey, nonce, blockHash, newAccountId, pubKey, 5_000_000_000_000_000_000_000_000n, ['w_execute_signed', 'w_execute_session']));
 
         // Step 5: remove the relay's temporary full-access key. The helper
         // provisioned the account with it; leaving it was the root cause of
         // scan_bc936b68 finding #9 (relay FAK on every provisioned wallet).
         // The wallet ends with exactly two keys: the user passkey (FAK) and
         // the scoped relay function-call key.
-        const [accessKey4, block4] = await Promise.all([
-          rpc(RPC_URL, 'query', { request_type: 'view_access_key', finality: 'final', account_id: accountId, public_key: `ed25519:${pubKeyB58}` }),
-          rpc(RPC_URL, 'block', { finality: 'final' }),
-        ]);
-        const nonce4 = BigInt(accessKey4.nonce) + 1n;
-        const blockHash4 = base58Decode(block4.header.hash);
         // Deleting a key in a tx signed by that same key is allowed — the
         // signature is verified before the actions apply.
-        const deleteFakTxBytes = cat(
+        const deleteFakResult = await sendWithNonceRetry(RPC_URL, seed, accountId, pubKeyB58, (nonce, blockHash) => cat(
           borshStr(accountId),
           new Uint8Array([0]),
           pubKey,
-          u64(nonce4),
+          u64(nonce),
           borshStr(newAccountId),
-          blockHash4,
+          blockHash,
           u32(1),
           new Uint8Array([6]),        // Action 6 = DeleteKey
           new Uint8Array([0]),        // PublicKey enum: 0 = ed25519
           pubKey,                     // the relay's own (temporary) FAK
-        );
-        const deleteFakResult = await signAndSendRaw(RPC_URL, seed, deleteFakTxBytes);
+        ));
 
         return jsonRes({
           account_id: newAccountId,
