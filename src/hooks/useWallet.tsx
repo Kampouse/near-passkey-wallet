@@ -8,6 +8,7 @@ import {
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   lispSpendIntent, lispChallenge, lispSpendArgs, lispNonce,
   lispExternalIntent, lispExternalSpendArgs, submitLispExternalSpend,
+  RpcRefusal,
   Role, NETWORK, WALLET_CODE_HASH, ACCOUNT_SUFFIX,
 } from '../lib/nep667.js';
 import {
@@ -335,7 +336,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       let balance: bigint;
       try {
         balance = await accountBalance(accountId);
-      } catch {
+      } catch (e) {
+        // A rate-limited RPC is NOT a missing wallet — saying so sent a real
+        // 0.15 N wallet's owner chasing a phantom (2026-12-29, 0vjgt4gck…).
+        if (e instanceof RpcRefusal) throw new Error(`RPC rate-limited — couldn't check ${accountId}. Wait a minute and retry; the wallet is probably fine.`);
         throw new Error(`No wallet found at ${accountId}`);
       }
 

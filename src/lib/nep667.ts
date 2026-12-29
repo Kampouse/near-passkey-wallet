@@ -289,10 +289,14 @@ export function fromBase64(b64: string): Uint8Array {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** fastnear rate-limits bursts; retry 429s like the Python client's robust(). */
+/** fastnear rate-limits bursts; retry 429s like the Python client's robust(),
+ *  then fall back to drpc (read endpoints + send_tx) before giving up. */
+const RPC_HOSTS = [RPC_URL, 'https://near-testnet.drpc.org'];
 async function rpc<T = Record<string, unknown>>(method: string, params: unknown): Promise<T> {
-  for (let attempt = 0; ; attempt++) {
-    const res = await fetch(RPC_URL, {
+  let lastErr = '';
+  for (let attempt = 0; attempt < RPC_HOSTS.length * 3; attempt++) {
+    const host = RPC_HOSTS[attempt % RPC_HOSTS.length];
+    const res = await fetch(host, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 'nep667', method, params }),
@@ -301,11 +305,13 @@ async function rpc<T = Record<string, unknown>>(method: string, params: unknown)
     if (json.error) {
       const msg = JSON.stringify(json.error);
       const rateLimited = /rate limit|429/i.test(msg);
-      if (rateLimited && attempt < 3) { await sleep(10000 + attempt * 5000); continue; }
-      throw new RpcRefusal(stringifyError(json.error));
+      lastErr = stringifyError(json.error);
+      if (rateLimited && attempt < RPC_HOSTS.length * 3 - 1) { await sleep(8000 + (attempt % RPC_HOSTS.length) * 6000); continue; }
+      throw new RpcRefusal(lastErr);
     }
     return json.result as T;
   }
+  throw new RpcRefusal(lastErr || 'all RPC hosts rate-limited');
 }
 
 function stringifyError(e: unknown): string {
