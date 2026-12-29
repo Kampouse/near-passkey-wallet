@@ -172,7 +172,7 @@ function crockfordB32(digest: Uint8Array): string {
     nbits += 8;
     while (nbits >= 5) { out.push(CROCKFORD[Number((acc >> BigInt(nbits - 5)) & 0x1fn)]); nbits -= 5; }
   }
-  out.push(CROCKFORD[Number((acc << 4n) & 0x1fn)]);
+  if (nbits > 0) out.push(CROCKFORD[Number((acc << BigInt(5 - nbits)) & 0x1fn)]);
   return out.join('');
 }
 
@@ -182,8 +182,15 @@ export function deriveUniversalAccountId(stateInit: Uint8Array): string {
 }
 
 /**
- * RawId-derived wallet id: "0v" + crockford-b32(sha3_256(rawId || rpId)).
+ * RawId-derived wallet id: "0v" + 32 crockford-b32 chars of the FIRST 20 BYTES
+ * of sha3_256(rawId || rpId), plus the creator namespace suffix.
  *
+ * Wallets are SUBACCOUNTS of the creator contract on
+ * w.gkfund6.gork-agent.testnet — NEAR's registrar rule forbids anyone but
+ * `testnet` from minting top-level *.testnet names (CreateAccountNotAllowed,
+ * proven on-chain), and the 64-char account-id cap forces the truncated
+ * 160-bit hash: 34 + 1 + 28 = 63 ≤ 64. Must match the worker's
+ * deriveRawWalletId byte-for-byte (it re-derives and rejects mismatches).
  * Unlike the NEP-655 state-init derivation, this is recomputable at login from
  * the WebAuthn assertion ALONE — the credential rawId rides every assertion —
  * so login needs no storage, no userHandle encoding, and no typed-id prompt,
@@ -192,12 +199,15 @@ export function deriveUniversalAccountId(stateInit: Uint8Array): string {
  * owner request against the enrolled pubkey). The distinct `0v` prefix keeps
  * legacy `0u` ids from ever parsing as rawId wallets.
  */
+/** Creator-contract namespace: wallets live at <derived>.w.gkfund6.gork-agent.testnet. */
+export const WALLET_NS = '.w.gkfund6.gork-agent.testnet';
+
 export function deriveWalletIdFromRawId(rawId: Uint8Array, rpId: string): string {
   const rp = new TextEncoder().encode(rpId);
   const input = new Uint8Array(rawId.length + rp.length);
   input.set(rawId, 0);
   input.set(rp, rawId.length);
-  return '0v' + crockfordB32(sha3_256(input));
+  return '0v' + crockfordB32(sha3_256(input).slice(0, 20)) + WALLET_NS;
 }
 
 export function sha256Bytes(...parts: Uint8Array[]): Uint8Array {
