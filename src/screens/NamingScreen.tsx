@@ -11,6 +11,15 @@ export const NamingScreen: React.FC = () => {
   const [accountType, setAccountType] = useState<'root' | 'sub'>('root');
   const [nameAvailable, setNameAvailable] = useState<boolean | null>(null);
   const [checkingName, setCheckingName] = useState(false);
+  const [tokenInput, setTokenInput] = useState('');
+
+  const saveToken = () => {
+    const t = tokenInput.trim();
+    if (!t) return;
+    localStorage.setItem('provision-token', t);
+    wallet.setNeedProvisionToken(false);
+    setTokenInput('');
+  };
 
   // Sanitize input: lowercase, no spaces, only alphanumeric + dash/underscore
   const sanitize = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
@@ -149,6 +158,24 @@ export const NamingScreen: React.FC = () => {
             </div>
           )}
         </Card>
+
+        {/* Inline Account ID Input */}
+        {wallet.needProvisionToken && (
+          <Card title="Provision token" style={{ borderLeft: '3px solid var(--color-warning, #e6a23c)' }}>
+            <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+              Wallet creation needs the provision service token — saved on this device only, asked once.
+            </p>
+            <Input
+              placeholder="paste provision token"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              type="password"
+              autoFocus
+              style={{ marginBottom: 12 }}
+            />
+            <Button variant="secondary" fullWidth onClick={saveToken}>Save token</Button>
+          </Card>
+        )}
 
         {/* Action Buttons */}
         <div style={{ display: 'flex', gap: 8 }}>

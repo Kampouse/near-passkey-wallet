@@ -60,6 +60,8 @@ interface WalletContextValue {
   ethBalance: bigint | null;
   nearBalance: bigint | null;
   needAccountId: boolean;
+  needProvisionToken: boolean;
+  setNeedProvisionToken: (v: boolean) => void;
   login: () => Promise<void>;
   restoreFromAssertion: (assertion: PublicKeyCredential) => Promise<void>;
   completeLoginWithAccountId: (accountId: string) => Promise<void>;
@@ -126,6 +128,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [ethBalance, setEthBalance] = useState<bigint | null>(null);
   const [nearBalance, setNearBalance] = useState<bigint | null>(null);
   const [needAccountId, setNeedAccountId] = useState(false);
+  const [needProvisionToken, setNeedProvisionToken] = useState(false);
   const [solAddress, _setSolAddress] = useState<string | null>(null);
   const [_solBalance, _setSolBalance] = useState<bigint | null>(null);
   const [sessionKeys, _setSessionKeys] = useState<Record<string, any> | null>(null);
@@ -258,6 +261,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       setScreen('dashboard');
     } catch (err: any) {
       addLog(`ERROR: ${err.message}`);
+      if (/unauthorized/i.test(String(err.message))) {
+        setNeedProvisionToken(true);
+        addLog('Provision token required — paste it below and create again.');
+      }
       console.error(err);
       setScreen('naming');
     } finally {
@@ -1092,6 +1099,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     ethBalance,
     nearBalance,
     needAccountId,
+    needProvisionToken,
+    setNeedProvisionToken,
     login: handleLogin,
     restoreFromAssertion,
     completeLoginWithAccountId: handleCompleteLogin,
