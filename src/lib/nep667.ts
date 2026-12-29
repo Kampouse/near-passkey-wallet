@@ -495,7 +495,10 @@ export async function provisionWallet(
       rp_id: args.rpId,
       owner_sec1_b64: toBase64(args.ownerSec1),
       code_hash: args.codeHash,
-      funding_yocto: args.fundingYocto ?? '2000000000000000000000000',
+      // funding_yocto omitted → worker default (0.15 N; covers new-account
+      // storage + w_init gas prepay, refundable burn only). The old 2 N
+      // helper-era default tripped the pocket affordability gate.
+      funding_yocto: args.fundingYocto,
     }),
   });
   const json = await res.json();
