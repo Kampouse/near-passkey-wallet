@@ -1,17 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, Screen, LogPanel } from '../components/ui';
+import { ACCOUNT_SUFFIX } from '../lib/nep667.js';
+import { Check } from 'lucide-react';
 
 /**
- * One-tap wallet creation. The on-chain id is DERIVED from the passkey
- * credential (sha3-256 of rawId||rpId, crockford-b32) — nothing to type,
- * nothing to remember: the same passkey always resolves to the same wallet,
- * on this device or any other. The legacy typed-name flow is gone: the
- * registrar rule (only `testnet` mints top-level names) makes user-chosen
- * top-level ids impossible, and derived subaccount ids are the design.
+ * Named wallet creation — THE flow. The user picks <name>, the worker mints
+ * <name>.testnet via the registrar contract (faucet-free; the 10h quota was
+ * the faucet service, not the registrar — proven on-chain). The name rides
+ * the credential's userHandle so login recovers it on any device. Same
+ * passkey, same wallet, zero storage.
  */
 export const NamingScreen: React.FC = () => {
   const wallet = useWallet();
+  const [name, setName] = useState('');
+  const [nameAvailable, setNameAvailable] = useState<boolean | null>(null);
+  const [checkingName, setCheckingName] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
 
   const saveToken = () => {
@@ -21,6 +25,36 @@ export const NamingScreen: React.FC = () => {
     wallet.setNeedProvisionToken(false);
     setTokenInput('');
   };
+
+  // Sanitize: lowercase, only the chars NEAR account names allow
+  const sanitize = (val: string) => val.replace(/[^a-z0-9_-]/g, '').slice(0, 32);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setName(sanitize(e.target.value.toLowerCase()));
+  };
+
+  const previewId = name ? `${name}.${ACCOUNT_SUFFIX}` : '';
+
+  // Debounced availability check (500ms)
+  useEffect(() => {
+    if (!/^[a-z0-9_-]{2,32}$/.test(name)) {
+      setNameAvailable(null);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      setCheckingName(true);
+      try {
+        setNameAvailable(await wallet.checkAccountAvailable(previewId));
+      } catch {
+        setNameAvailable(null);
+      } finally {
+        setCheckingName(false);
+      }
+    }, 500);
+    return () => clearTimeout(timer);
+  }, [name]);
+
+  const canCreate = /^[a-z0-9_-]{2,32}$/.test(name) && nameAvailable === true;
 
   return (
     <Screen centered animate>
@@ -36,7 +70,7 @@ export const NamingScreen: React.FC = () => {
               color: 'var(--color-text)',
             }}
           >
-            Create your wallet
+            Name your wallet
           </h1>
           <p
             style={{
@@ -45,10 +79,34 @@ export const NamingScreen: React.FC = () => {
               color: 'var(--color-text-secondary)',
             }}
           >
-            Your wallet id comes from your passkey — no name to pick, nothing to
-            forget. Same Face ID, same wallet, on any device.
+            Pick your on-chain name — same Face ID logs you back in on any
+            device. No seed phrase, nothing to store.
           </p>
         </div>
+
+        {/* Name Input */}
+        <Card>
+          <Input
+            label="Wallet Name"
+            placeholder="your-name"
+            value={name}
+            onChange={handleChange}
+            autoFocus
+          />
+
+          {/* Preview */}
+          {previewId && (
+            <div style={{ marginTop: 12, fontSize: '14px' }}>
+              {checkingName ? (
+                <span style={{ color: 'var(--color-text-secondary)' }}>Checking availability...</span>
+              ) : nameAvailable === true ? (
+                <span style={{ color: 'var(--color-accent)', display: 'flex', alignItems: 'center', gap: 4 }}><Check size={14} /> {previewId} is available</span>
+              ) : nameAvailable === false ? (
+                <span style={{ color: 'var(--color-danger)' }}>✗ {previewId} is taken</span>
+              ) : null}
+            </div>
+          )}
+        </Card>
 
         {/* Provision token (only shown when the worker demanded one) */}
         {wallet.needProvisionToken && (
@@ -78,8 +136,9 @@ export const NamingScreen: React.FC = () => {
             Back
           </Button>
           <Button
+            disabled={!canCreate}
             loading={wallet.loading}
-            onClick={() => wallet.createWallet('', 'sub')}
+            onClick={() => wallet.createWallet(name, 'sub')}
             style={{ flex: 2 }}
           >
             Create with FaceID

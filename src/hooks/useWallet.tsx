@@ -207,25 +207,23 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const agentKp = await generateSessionKeyPair();
       addLog(`Agent key: ${agentKp.publicKey.slice(0, 24)}...`);
 
-      // Step 3: owner key + deterministic wallet id. The chain account is
-      // "<id>.<suffix>"; enrollment happens server-side via w_init (global
-      // contract), so no client-side stateInit is built here.
+      // Step 3: owner key + wallet id. NAMED wallets are the product:
+// "<name>.testnet", minted faucet-free via the registrar contract. The name
+// rides the credential's userHandle (createPasskey embeds it), so login
+// recovers it on any device — no storage, no typed-id prompt.
       const ownerSec1 = compressSec1(passkey.publicKey.raw);
       const rpId = window.location.hostname;
-      const walletId = deriveWalletIdFromRawId(passkey.rawId, rpId);
-      addLog(`Wallet id: ${walletId}`);
-      // deriveWalletIdFromRawId returns the FULL chain id (bare + creator NS)
-      // — no suffix append; appending ACCOUNT_SUFFIX here produced
-      // "<id>.w.gkfund6.gork-agent.testnet.testnet", a nonexistent account.
-      const fullId = walletId;
+      const fullId = `${walletName}.${ACCOUNT_SUFFIX}`;
+      addLog(`Wallet id: ${fullId}`);
 
       // Step 4: provision on-chain via the funded pocket
       addLog('Provisioning wallet on-chain (create + fund)...');
-      const prov = await provisionWallet(walletId, {
+      const prov = await provisionWallet(fullId, {
         rawId: passkey.rawId,
         rpId,
         ownerSec1,
         codeHash: WALLET_CODE_HASH,
+        name: walletName,
       });
       addLog(`Provisioned! fund tx: ${String(prov.fund_tx).slice(0, 18)}...`);
 
@@ -284,7 +282,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     const resp = pkAssertion.response as AuthenticatorAssertionResponse;
     if (resp.userHandle && resp.userHandle.byteLength > 0) {
       accountId = new TextDecoder().decode(resp.userHandle);
-      if (!accountId.startsWith('0u')) accountId = null;
+      // Accept ANY plausible account id: '0u…' (legacy backups) or a named
+      // '<name>.testnet' wallet (current). Hash-derivation fallback covers
+      // legacy 0v wallets whose handle wasn't the id.
+      if (!accountId.startsWith('0u') && !/^[a-z0-9_-]{2,32}\.(testnet|near)$/.test(accountId)) accountId = null;
     }
 
     // Fallback: rawId derivation — new wallets ("0v…") are stateless.

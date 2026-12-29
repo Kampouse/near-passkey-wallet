@@ -479,6 +479,9 @@ export interface ProvisionArgs {
   ownerSec1: Uint8Array;
   /** WALLET_CODE_HASH — global contract reference */
   codeHash: string;
+  /** User-chosen name: worker mints <name>.testnet via the registrar
+   *  contract (faucet-free). Omitted → derived 0v-subaccount fallback. */
+  name?: string;
   fundingYocto?: string;
 }
 
@@ -491,6 +494,7 @@ export async function provisionWallet(
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       wallet_id: walletId,
+      name: args.name,
       raw_id_b64: toBase64(args.rawId),
       rp_id: args.rpId,
       owner_sec1_b64: toBase64(args.ownerSec1),
