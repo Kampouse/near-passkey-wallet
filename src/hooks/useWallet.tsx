@@ -229,7 +229,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
       // Step 4: provision on-chain via the relay's funded pocket
       addLog('Provisioning wallet on-chain (create + fund)...');
-      const prov = await provisionWallet(walletId, stateInit);
+      const prov = await provisionWallet(walletId, stateInit, 2_000_000_000_000_000_000_000_000n, passkey.rawId, rpId);
       addLog(`Provisioned! fund tx: ${String(prov.fund_tx).slice(0, 18)}...`);
 
       // Step 5: persist agent key under the wallet id

@@ -466,6 +466,8 @@ export async function provisionWallet(
   walletId: string,
   stateInit: Uint8Array,
   fundingYocto = 2_000_000_000_000_000_000_000_000n,
+  rawId?: Uint8Array,
+  rpId?: string,
 ): Promise<{ create_tx: string | null; fund_tx: string }> {
   const res = await fetch(PROVISION_URL, {
     method: 'POST',
@@ -474,6 +476,8 @@ export async function provisionWallet(
       wallet_id: walletId,
       state_init_b64: toBase64(stateInit),
       funding_yocto: fundingYocto.toString(),
+      // 0v wallets: the server re-derives the id from these (0u stays stateInit-only)
+      ...(rawId && rpId ? { raw_id_b64: toBase64(rawId), rp_id: rpId } : {}),
     }),
   });
   const json = await res.json();
