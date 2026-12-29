@@ -1,16 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, Screen, LogPanel } from '../components/ui';
-import { FACTORY_CONTRACT } from '../lib';
-import { ACCOUNT_SUFFIX } from '../lib/nep667.js';
-import { Check } from 'lucide-react';
 
+/**
+ * One-tap wallet creation. The on-chain id is DERIVED from the passkey
+ * credential (sha3-256 of rawId||rpId, crockford-b32) — nothing to type,
+ * nothing to remember: the same passkey always resolves to the same wallet,
+ * on this device or any other. The legacy typed-name flow is gone: the
+ * registrar rule (only `testnet` mints top-level names) makes user-chosen
+ * top-level ids impossible, and derived subaccount ids are the design.
+ */
 export const NamingScreen: React.FC = () => {
   const wallet = useWallet();
-  const [name, setName] = useState('');
-  const [accountType, setAccountType] = useState<'root' | 'sub'>('root');
-  const [nameAvailable, setNameAvailable] = useState<boolean | null>(null);
-  const [checkingName, setCheckingName] = useState(false);
   const [tokenInput, setTokenInput] = useState('');
 
   const saveToken = () => {
@@ -20,44 +21,6 @@ export const NamingScreen: React.FC = () => {
     wallet.setNeedProvisionToken(false);
     setTokenInput('');
   };
-
-  // Sanitize input: lowercase, no spaces, only alphanumeric + dash/underscore
-  const sanitize = (val: string) => val.replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase();
-
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setName(sanitize(e.target.value));
-  };
-
-  // Preview full account ID
-  const previewId = name
-    ? accountType === 'root'
-      ? `${name}.${ACCOUNT_SUFFIX}`
-      : `${name}.${FACTORY_CONTRACT}`
-    : '';
-
-  // Debounced availability check (500ms)
-  useEffect(() => {
-    if (!name || name.length < 2) {
-      setNameAvailable(null);
-      return;
-    }
-
-    const timer = setTimeout(async () => {
-      setCheckingName(true);
-      try {
-        const available = await wallet.checkAccountAvailable(previewId);
-        setNameAvailable(available);
-      } catch {
-        setNameAvailable(null);
-      } finally {
-        setCheckingName(false);
-      }
-    }, 500);
-
-    return () => clearTimeout(timer);
-  }, [name, accountType]);
-
-  const canCreate = name.length >= 2 && nameAvailable === true;
 
   return (
     <Screen centered animate>
@@ -73,7 +36,7 @@ export const NamingScreen: React.FC = () => {
               color: 'var(--color-text)',
             }}
           >
-            Name Your Wallet
+            Create your wallet
           </h1>
           <p
             style={{
@@ -82,84 +45,12 @@ export const NamingScreen: React.FC = () => {
               color: 'var(--color-text-secondary)',
             }}
           >
-            Choose a name for your on-chain identity.
+            Your wallet id comes from your passkey — no name to pick, nothing to
+            forget. Same Face ID, same wallet, on any device.
           </p>
         </div>
 
-        {/* Account Type Toggle */}
-        <Card title="Account Type">
-          <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
-            <Button
-              variant={accountType === 'root' ? 'primary' : 'secondary'}
-              onClick={() => setAccountType('root')}
-              style={{ flex: 1 }}
-            >
-              Root Account
-            </Button>
-            <Button
-              variant={accountType === 'sub' ? 'primary' : 'secondary'}
-              onClick={() => setAccountType('sub')}
-              style={{ flex: 1 }}
-            >
-              Subaccount
-            </Button>
-          </div>
-          <p
-            style={{
-              margin: 0,
-              fontSize: '13px',
-              color: 'var(--color-text-secondary)',
-              lineHeight: 1.5,
-            }}
-          >
-            {accountType === 'root'
-              ? `You own the account directly: yourname.${ACCOUNT_SUFFIX}`
-              : `Under the factory: yourname.${FACTORY_CONTRACT}`}
-          </p>
-        </Card>
-
-        {/* Name Input */}
-        <Card>
-          <Input
-            label="Wallet Name"
-            placeholder="your-name"
-            value={name}
-            onChange={handleChange}
-            autoFocus
-          />
-
-          {/* Preview */}
-          {previewId && (
-            <div style={{ marginTop: 12, fontSize: '14px' }}>
-              {checkingName ? (
-                <span style={{ color: 'var(--color-text-secondary)' }}>Checking availability...</span>
-              ) : nameAvailable === true ? (
-                <span style={{ color: 'var(--color-accent)', display: 'flex', alignItems: 'center', gap: 4 }}><Check size={14} /> {previewId} is available</span>
-              ) : nameAvailable === false ? (
-                <span style={{ color: 'var(--color-danger)' }}>✗ {previewId} is taken</span>
-              ) : null}
-            </div>
-          )}
-
-          {/* Full ID Preview */}
-          {previewId && (
-            <div
-              style={{
-                marginTop: 8,
-                padding: '8px 12px',
-                background: 'rgba(0,0,0,0.2)',
-                borderRadius: 'var(--radius-md)',
-                fontSize: '13px',
-                color: 'var(--color-text-secondary)',
-                fontFamily: '"SF Mono", "Fira Code", monospace',
-              }}
-            >
-              {previewId}
-            </div>
-          )}
-        </Card>
-
-        {/* Inline Account ID Input */}
+        {/* Provision token (only shown when the worker demanded one) */}
         {wallet.needProvisionToken && (
           <Card title="Provision token" style={{ borderLeft: '3px solid var(--color-warning, #e6a23c)' }}>
             <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
@@ -187,9 +78,8 @@ export const NamingScreen: React.FC = () => {
             Back
           </Button>
           <Button
-            disabled={!canCreate}
             loading={wallet.loading}
-            onClick={() => wallet.createWallet(name, accountType)}
+            onClick={() => wallet.createWallet('', 'sub')}
             style={{ flex: 2 }}
           >
             Create with FaceID

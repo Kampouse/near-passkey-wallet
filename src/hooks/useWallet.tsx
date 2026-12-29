@@ -214,9 +214,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const rpId = window.location.hostname;
       const walletId = deriveWalletIdFromRawId(passkey.rawId, rpId);
       addLog(`Wallet id: ${walletId}`);
-      // Chain account = "<bare>.<suffix>"; the provision POST keeps the bare id
-      // (the server re-derives bare for the match), everything local uses full.
-      const fullId = `${walletId}.${ACCOUNT_SUFFIX}`;
+      // deriveWalletIdFromRawId returns the FULL chain id (bare + creator NS)
+      // — no suffix append; appending ACCOUNT_SUFFIX here produced
+      // "<id>.w.gkfund6.gork-agent.testnet.testnet", a nonexistent account.
+      const fullId = walletId;
 
       // Step 4: provision on-chain via the funded pocket
       addLog('Provisioning wallet on-chain (create + fund)...');
@@ -291,7 +292,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     if (!accountId) {
       const derived = deriveWalletIdFromRawId(credentialRawId, window.location.hostname);
       try {
-        const fullId = `${derived}.${ACCOUNT_SUFFIX}`;
+        // Full chain id already (bare + creator NS) — do NOT append ACCOUNT_SUFFIX.
+        const fullId = derived;
         await accountBalance(fullId);
         accountId = fullId;
         addLog('RawId-derived wallet id — stateless login.');
