@@ -32,7 +32,7 @@ export const RPC_URL = 'https://rpc.testnet.fastnear.com';
 export const ACCOUNT_SUFFIX =
   (NETWORK as string) === 'mainnet' ? 'near' : 'testnet';
 export const EXPLORER_URL = `https://explorer.${NETWORK}.near.org`;
-export const WALLET_CODE_HASH = '560c6569f1b3a275e9cd70feaba83acdc060faa2370e041d1642bd6c49e8dce9';
+export const WALLET_CODE_HASH = '0bee6ea6945f0cb04081e509dc7bf0bfd2c49ba45e4f135b66c7cc342f5b2c99';
 export const REQUEST_VERSION = 1;
 
 // Agent policy limits — MUST match the enrollment built at wallet creation
@@ -458,31 +458,135 @@ export async function accountBalance(walletId: string): Promise<bigint> {
 export const PROVISION_URL = 'https://bunker-do.kj95hgdgnn.workers.dev/provision';
 
 /**
- * Ask the relay to create + fund the wallet. The worker re-derives the wallet id
- * from the state-init bytes, so a wrong id can only waste gas, never misdirect.
- * Throws with the relay's error text on refusal.
+ * Ask the provisioning worker to create + install + fund the wallet. The worker
+ * re-derives the wallet id from rawId||rpId, so a wrong id can only waste gas,
+ * never misdirect. Throws with the worker's error text on refusal.
  */
+export interface ProvisionArgs {
+  rawId: Uint8Array;
+  rpId: string;
+  /** 33-byte compressed SEC1 of the passkey P-256 public key */
+  ownerSec1: Uint8Array;
+  /** WALLET_CODE_HASH — global contract reference */
+  codeHash: string;
+  fundingYocto?: string;
+}
+
 export async function provisionWallet(
   walletId: string,
-  stateInit: Uint8Array,
-  fundingYocto = 2_000_000_000_000_000_000_000_000n,
-  rawId?: Uint8Array,
-  rpId?: string,
-): Promise<{ create_tx: string | null; fund_tx: string }> {
+  args: ProvisionArgs,
+): Promise<{ create_tx: string | null; init_tx: string | null; delete_fak_tx: string | null; fund_tx: string }> {
   const res = await fetch(PROVISION_URL, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${localStorage.getItem('provision-token') ?? ''}` },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       wallet_id: walletId,
-      state_init_b64: toBase64(stateInit),
-      funding_yocto: fundingYocto.toString(),
-      // 0v wallets: the server re-derives the id from these (0u stays stateInit-only)
-      ...(rawId && rpId ? { raw_id_b64: toBase64(rawId), rp_id: rpId } : {}),
+      raw_id_b64: toBase64(args.rawId),
+      rp_id: args.rpId,
+      owner_sec1_b64: toBase64(args.ownerSec1),
+      code_hash: args.codeHash,
+      funding_yocto: args.fundingYocto ?? '2000000000000000000000000',
     }),
   });
   const json = await res.json();
   if (!res.ok || !json.ok) throw new Error(`provision failed: ${json?.error ?? res.status}`);
-  return { create_tx: json.create_tx, fund_tx: json.fund_tx };
+  return { create_tx: json.create_tx, init_tx: json.init_tx, delete_fak_tx: json.delete_fak_tx, fund_tx: json.fund_tx };
 }
 
 export { bs58 };
+
+// ─── npw-lisp (v7) contract ABI — global contract 0bee6ea6… ──────────────────
+
+/**
+ * The intent string the lisp contract re-digests for an owner spend:
+ * `npw-lisp-v2:<n>:<to>:<amt>`. The WebAuthn challenge MUST be
+ * sha256(utf8(intent)) — the contract `str=`-compares the decoded `chal`
+ * arg against its own sha256 of the same intent, binding the assertion to
+ * exactly this transfer before its p256 check.
+ */
+export function lispSpendIntent(nonce: bigint, to: string, amtYocto: string): string {
+  return `npw-lisp-v2:${nonce}:${to}:${amtYocto}`;
+}
+
+/** WebAuthn challenge bytes for a lisp intent: sha256(utf8(intent)). */
+export function lispChallenge(intent: string): Uint8Array {
+  return sha256Bytes(new TextEncoder().encode(intent));
+}
+
+/**
+ * WebAuthn signatures are ASN.1 DER (SEQUENCE{r,s}); the lisp contract
+ * hex-decodes a RAW 64-byte r‖s. Convert, left-padding each to 32 bytes.
+ */
+export function derSignatureToRaw(sig: Uint8Array): Uint8Array {
+  if (sig.length === 64) return sig;
+  if (sig[0] !== 0x30) throw new Error(`bad DER signature (lead 0x${sig[0]?.toString(16)})`);
+  let i = 2;
+  if (sig[i] !== 0x02) throw new Error('bad DER r marker');
+  const rlen = sig[i + 1]; i += 2;
+  let r = sig.subarray(i, i + rlen); i += rlen;
+  if (sig[i] !== 0x02) throw new Error('bad DER s marker');
+  const slen = sig[i + 1]; i += 2;
+  let s = sig.subarray(i, i + slen);
+  if (r.length > 32 && r[0] === 0) r = r.subarray(1);
+  if (s.length > 32 && s[0] === 0) s = s.subarray(1);
+  if (r.length > 32 || s.length > 32) throw new Error(`DER components too long (r=${r.length}, s=${s.length})`);
+  const out = new Uint8Array(64);
+  out.set(r, 32 - r.length);
+  out.set(s, 64 - s.length);
+  return out;
+}
+
+/** Unpadded base64url — the contract's base64url-decode rejects padding. */
+export function toBase64Url(u8: Uint8Array): string {
+  return toBase64(u8).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function toHex(u8: Uint8Array): string {
+  return Array.from(u8).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * The wallet's stored nonce as a bigint — 0 before the first spend. The
+ * contract requires exactly stored+1 (its replay guard), so spend callers
+ * add one AFTER reading this.
+ */
+export function lispNonce(walletId: string): Promise<bigint> {
+  return viewJson(walletId, 'w_nonce').then((v) => {
+    const t = v.trim();
+    return t === '' || t === 'null' ? 0n : BigInt(JSON.parse(t));
+  });
+}
+
+export interface LispSpendAssertion {
+  authenticatorData: Uint8Array;
+  clientDataJSON: string;
+  signature: Uint8Array;
+}
+
+/**
+ * Args for w_execute_signed_wa. The assertion must have been produced with
+ * challenge = lispChallenge(lispSpendIntent(nonce, to, amt)) — the contract
+ * verifies the composite digest sha256(authData ‖ sha256(clientDataJSON))
+ * against the raw r‖s owner signature, and independently re-derives the
+ * intent from nonce/to/amt to check the `chal` arg.
+ */
+export function lispSpendArgs(
+  walletId: string,
+  nonce: bigint,
+  to: string,
+  amtYocto: string,
+  assertion: LispSpendAssertion,
+): Record<string, string> {
+  const chal = lispChallenge(lispSpendIntent(nonce, to, amtYocto));
+  return {
+    nonce: nonce.toString(),
+    to,
+    amt: amtYocto,
+    auth: toBase64Url(assertion.authenticatorData),
+    cj: assertion.clientDataJSON,
+    chal: toBase64Url(chal),
+    sig: toHex(derSignatureToRaw(assertion.signature)),
+    // The gas pocket reads this to route the function call at the wallet.
+    wallet_id: walletId,
+  };
+}

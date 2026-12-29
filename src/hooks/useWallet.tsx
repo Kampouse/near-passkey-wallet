@@ -2,13 +2,12 @@ import React, { createContext, useContext, useState, useCallback, useEffect, use
 import { uiLog } from '../lib/uilog';
 import type { WalletState, Screen } from '../lib/types';
 import {
-  type Action as Nep667Action,
   type Request as Nep667Request,
-  encodeRequest, encodeStateInit, deriveWalletIdFromRawId, buildEnrollmentEntries,
-  compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
+  encodeRequest, deriveWalletIdFromRawId,
+  compressSec1, requestChallenge, ownerPayload, sendExternalCall,
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
-  TxRefused,
-  Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST, ACCOUNT_SUFFIX,
+  lispSpendIntent, lispChallenge, lispSpendArgs, lispNonce,
+  Role, NETWORK, WALLET_CODE_HASH, ACCOUNT_SUFFIX,
 } from '../lib/nep667.js';
 import {
   createPasskey,
@@ -208,34 +207,25 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const agentKp = await generateSessionKeyPair();
       addLog(`Agent key: ${agentKp.publicKey.slice(0, 24)}...`);
 
-      // Step 3: enrollment + deterministic wallet id
+      // Step 3: owner key + deterministic wallet id. The chain account is
+      // "<id>.<suffix>"; enrollment happens server-side via w_init (global
+      // contract), so no client-side stateInit is built here.
       const ownerSec1 = compressSec1(passkey.publicKey.raw);
       const rpId = window.location.hostname;
-      const entries = buildEnrollmentEntries({
-        ownerSec1,
-        rpId,
-        origin: window.location.origin,
-        agentPublicKey: agentKp.publicKeyBytes,
-        agentDepositCap: AGENT_DEPOSIT_CAP,
-        agentGasCap: AGENT_GAS_CAP,
-        allowlist: AGENT_ALLOWLIST,
-      });
-      const stateInit = encodeStateInit(
-        new Uint8Array(Array.from({ length: 32 }, (_, i) => parseInt(WALLET_CODE_HASH.slice(i * 2, i * 2 + 2), 16))),
-        entries,
-      );
-      // Wallet id is rawId-derived ("0v…"), NOT stateInit-derived: the rawId rides
-      // every login assertion, so the id is recomputable on any device with zero
-      // storage. stateInit still provisions the contract (enrollment + code hash).
       const walletId = deriveWalletIdFromRawId(passkey.rawId, rpId);
       addLog(`Wallet id: ${walletId}`);
       // Chain account = "<bare>.<suffix>"; the provision POST keeps the bare id
       // (the server re-derives bare for the match), everything local uses full.
       const fullId = `${walletId}.${ACCOUNT_SUFFIX}`;
 
-      // Step 4: provision on-chain via the relay's funded pocket
+      // Step 4: provision on-chain via the funded pocket
       addLog('Provisioning wallet on-chain (create + fund)...');
-      const prov = await provisionWallet(walletId, stateInit, 2_000_000_000_000_000_000_000_000n, passkey.rawId, rpId);
+      const prov = await provisionWallet(walletId, {
+        rawId: passkey.rawId,
+        rpId,
+        ownerSec1,
+        codeHash: WALLET_CODE_HASH,
+      });
       addLog(`Provisioned! fund tx: ${String(prov.fund_tx).slice(0, 18)}...`);
 
       // Step 5: persist agent key under the wallet id
@@ -650,83 +640,27 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [wallet, addLog]);
 
-  // ─── Send NEAR Transaction (NEP-667: agent rung → owner rung) ──
+  // ─── Send NEAR (npw-lisp owner lane: passkey signs the intent, pocket submits) ──
   const handleSendNearTransaction = useCallback(async (receiverId: string, actions: any[]): Promise<{ tx_hash: string }> => {
     if (!wallet) throw new Error('No wallet');
     const accountId = wallet.nearAccountId;
-    // Every call below targets a NEP-667 contract; an MPC-era wallet (restored
-    // or legacy) has no __external_call to answer it.
     if (wallet.path !== 'nep667') {
-      throw new Error('NEAR sends work on NEP-667 wallets only — this session is not one');
+      throw new Error('NEAR sends work on passkey wallets only — this session is not one');
     }
-
-    // Map legacy action shapes (near-connect + old DAG JSON) to NEP-667 actions
-    const nActions: Nep667Action[] = (actions || []).map((a: any) => {
-      if (a.type === 'Transfer' || a.action === 'transfer') {
-        return { kind: 'transfer', deposit: BigInt(String(a.params?.amount || a.amount || a.deposit || '0')) };
-      }
-      if (a.type === 'FunctionCall' || a.action === 'function_call') {
-        const dep = a.params?.deposit ?? a.deposit ?? '0';
-        const hasArgs = a.params?.args != null;
-        const argsStr = hasArgs
-          ? (typeof a.params.args === 'string' ? a.params.args : JSON.stringify(a.params.args))
-          : atob(a.args || '');
-        return {
-          kind: 'function_call', receiver: receiverId,
-          method: a.params?.methodName || a.function_name || a.method_name || '',
-          args: new TextEncoder().encode(argsStr),
-          deposit: BigInt(String(dep)),
-          gas: BigInt(String(a.params?.gas || a.min_gas || '30000000000000')),
-        };
-      }
-      throw new Error(`unsupported action for NEP-667 wallet: ${JSON.stringify(a).slice(0, 80)}`);
-    });
-
-    const nonce = await nextNonce(accountId);
-    const req: Nep667Request = {
-      role: Role.Agent, chainId: NETWORK, contractId: accountId, nonce,
-      expiryHeight: expiryHeight(nonce), receiverId, actions: nActions,
-    };
-
-    // Agent rung: allowlisted pool function-calls within caps ride the session
-    // key with no Face ID. Everything else (transfers, new contracts) would be
-    // refused by the policy anyway — go straight to the passkey.
-    const agentCapable = nActions.every((a) =>
-      a.kind === 'function_call' && AGENT_ALLOWLIST.includes(a.receiver) &&
-      a.deposit <= AGENT_DEPOSIT_CAP && a.gas <= AGENT_GAS_CAP);
-    if (agentCapable) {
-      const storedKey = await loadSessionKey('agent', accountId);
-      if (storedKey?.privateKey && !storedKey.needsMigration) {
-        const { payload } = await agentPayloadWebCrypto(req, storedKey.privateKey);
-        try {
-          addLog('Submitting via agent lane (no Face ID)...');
-          const outcome = await sendExternalCall(accountId, payload);
-          const hash = assertExecuted(outcome);
-          addLog(`Agent lane executed: ${hash.slice(0, 18)}...`);
-          return { tx_hash: hash };
-        } catch (e: any) {
-          // Fall to the owner rung only when the refusal is decidable: the
-          // contract executed the call and panicked (agent caps, allowlist) —
-          // provably no side effects, so the owner lane cannot double-spend.
-          // A send_tx timeout surfaces as RpcRefusal, and an Unknown outcome as
-          // a plain error — either may already be on-chain, and the nonce
-          // floor forbids resubmitting the same request, so both rethrow.
-          if (e instanceof TxRefused) {
-            addLog(`agent lane refused (${String(e?.message ?? e).slice(0, 90)}) — asking passkey…`);
-          } else {
-            throw e;
-          }
-        }
-      }
+    // The lisp contract v7 executes native transfers only (no action DAG) —
+    // exactly one Transfer per call.
+    const transfer = (actions || []).find((a: any) => a.type === 'Transfer' || a.action === 'transfer');
+    if (!transfer) {
+      throw new Error(`lisp wallet supports transfers only, got: ${JSON.stringify(actions).slice(0, 80)}`);
     }
+    const amt = String(transfer.params?.amount || transfer.amount || transfer.deposit || '0');
 
-    // Owner rung: Face ID signs the request; the wallet verifies the assertion
-    // (rp/origin are checked against this site's enrollment).
+    // Replay guard: the contract demands exactly stored nonce + 1.
+    const nonce = (await lispNonce(accountId)) + 1n;
+    const intent = lispSpendIntent(nonce, receiverId, amt);
+    const challenge = lispChallenge(intent);
+
     uiLog('signing with your passkey (Face ID)…');
-    const ownerReq: Nep667Request = { ...req, role: Role.Owner };
-    const signed = encodeRequest(ownerReq);
-    const challenge = requestChallenge(signed);
-    addLog('Requesting passkey signature...');
     let passkeySig: Awaited<ReturnType<typeof signWithPasskey>>;
     try {
       passkeySig = await signWithPasskey(wallet.credentialRawIdUint8, challenge);
@@ -734,13 +668,14 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       uiLog(`❌ Face ID prompt failed: ${String(e?.name ?? '')} ${String(e?.message ?? e).slice(0, 120)}`);
       throw e;
     }
-    const { payload } = ownerPayload(ownerReq, passkeySig);
 
-    addLog('Submitting owner-lane external call...');
-    const outcome = await sendExternalCall(accountId, payload);
-    const hash = assertExecuted(outcome);
-    addLog(`Transaction executed: ${hash.slice(0, 18)}...`);
-    return { tx_hash: hash };
+    // The gas pocket (bunker-do /submit-session) submits the call — the wallet
+    // account deliberately holds no access keys; the contract verifies the
+    // assertion inside the args.
+    addLog('Submitting owner-lane spend via pocket…');
+    const result = await submitViaRelay(JSON.stringify(lispSpendArgs(accountId, nonce, receiverId, amt, passkeySig)), accountId, 'w_execute_signed_wa');
+    addLog(`Transaction executed: ${result.tx_hash.slice(0, 18)}...`);
+    return { tx_hash: result.tx_hash };
   }, [wallet, addLog]);
 
   // ─── Derive Solana Address ──
