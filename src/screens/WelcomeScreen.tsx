@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useWallet } from '../hooks';
 import { Button, Card, Input, Screen, LogPanel } from '../components/ui';
 import { FACTORY_CONTRACT, MPC_CONTRACT, RELAY_URL } from '../lib';
@@ -7,6 +7,35 @@ import { Plus, Fingerprint } from 'lucide-react';
 export const WelcomeScreen: React.FC = () => {
   const wallet = useWallet();
   const [loginAccountId, setLoginAccountId] = useState('');
+  const [condAvail, setCondAvail] = useState(false);
+
+  // Conditional mediation: the browser offers this RP's passkeys inside the
+  // autofill sheet — one tap, no modal ceremony. On assertion we run the same
+  // restore pipeline as the Login button (rawId lane → stateless).
+  useEffect(() => {
+    let ac: AbortController | null = null;
+    (async () => {
+      try {
+        const available = await (PublicKeyCredential as any).isConditionalMediationAvailable?.();
+        if (!available) return;
+      } catch { return; }
+      setCondAvail(true);
+      ac = new AbortController();
+      navigator.credentials.get({
+        mediation: 'conditional',
+        signal: ac.signal,
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          rpId: window.location.hostname,
+          userVerification: 'required',
+        },
+      })
+        .then((a) => { if (a) wallet.restoreFromAssertion(a as PublicKeyCredential); })
+        .catch(() => { /* aborted or dismissed — silent */ });
+    })();
+    return () => ac?.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleLoginSubmit = async () => {
     if (!loginAccountId || loginAccountId.length < 3) return;
@@ -63,6 +92,31 @@ export const WelcomeScreen: React.FC = () => {
           Login with FaceID
         </Button>
 
+        {/* Conditional-mediation autofill target: tapping it surfaces this site's
+            saved passkeys in the browser's autofill sheet — one-tap login. */}
+        {condAvail && (
+          <div style={{ position: 'relative' }}>
+            <input
+              autoComplete="username webauthn"
+              placeholder="Your saved passkey appears here"
+              value=""
+              onChange={() => {}}
+              aria-label="Saved passkey autofill"
+              style={{
+                width: '100%',
+                boxSizing: 'border-box',
+                padding: '12px 16px',
+                fontSize: '14px',
+                borderRadius: 12,
+                border: '1px solid var(--color-border, #ddd)',
+                background: 'transparent',
+                color: 'var(--color-text-secondary)',
+                fontFamily: 'var(--font-body)',
+              }}
+            />
+          </div>
+        )}
+
         {/* Inline Account ID Input */}
         {wallet.needAccountId && (
           <Card title="Enter Account Name" style={{ borderLeft: '3px solid var(--color-accent)' }}>
@@ -74,10 +128,10 @@ export const WelcomeScreen: React.FC = () => {
                 lineHeight: 1.5,
               }}
             >
-              Your passkey was found but we need your wallet id (starts 0u) to complete login.
+              This passkey was made before seamless login — we need its wallet id once (starts 0u or 0v). New wallets never ask.
             </p>
             <Input
-              placeholder="0u… your wallet id"
+              placeholder="0u… or 0v… your wallet id"
               value={loginAccountId}
               onChange={(e) => setLoginAccountId(e.target.value.replace(/\s/g, '').toLowerCase())}
               autoFocus

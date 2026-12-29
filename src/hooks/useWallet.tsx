@@ -4,7 +4,7 @@ import type { WalletState, Screen } from '../lib/types';
 import {
   type Action as Nep667Action,
   type Request as Nep667Request,
-  encodeRequest, encodeStateInit, deriveUniversalAccountId, buildEnrollmentEntries,
+  encodeRequest, encodeStateInit, deriveWalletIdFromRawId, buildEnrollmentEntries,
   compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   TxRefused,
@@ -61,6 +61,7 @@ interface WalletContextValue {
   nearBalance: bigint | null;
   needAccountId: boolean;
   login: () => Promise<void>;
+  restoreFromAssertion: (assertion: PublicKeyCredential) => Promise<void>;
   completeLoginWithAccountId: (accountId: string) => Promise<void>;
   createWallet: (name: string, accountType: 'root' | 'sub') => Promise<void>;
   sendEth: (to: string, amount: string) => Promise<void>;
@@ -220,7 +221,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         new Uint8Array(Array.from({ length: 32 }, (_, i) => parseInt(WALLET_CODE_HASH.slice(i * 2, i * 2 + 2), 16))),
         entries,
       );
-      const walletId = deriveUniversalAccountId(stateInit);
+      // Wallet id is rawId-derived ("0v…"), NOT stateInit-derived: the rawId rides
+      // every login assertion, so the id is recomputable on any device with zero
+      // storage. stateInit still provisions the contract (enrollment + code hash).
+      const walletId = deriveWalletIdFromRawId(passkey.rawId, rpId);
       addLog(`Wallet id: ${walletId}`);
 
       // Step 4: provision on-chain via the relay's funded pocket
@@ -261,68 +265,64 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [addLog]);
 
-  // ─── Login (NEP-667: passkey presence → restore deterministic wallet) ──
-  const handleLogin = useCallback(async () => {
-    setLoading(true);
-    setNeedAccountId(false);
-    addLog('Looking up passkeys...');
+  // ─── Restore a wallet from a passkey assertion (modal or conditional UI) ──
+  // Wallet-id resolution order, cheapest and most stateless first:
+  //   1. userHandle — backup credentials embed the full "0u…" id
+  //   2. rawId derivation — "0v…" wallets recompute the id from the assertion
+  //   3. credential map / saved state — device-local (same-device legacy)
+  //   4. typed-id prompt — last resort for legacy wallets on new devices
+  const restoreFromAssertion = useCallback(async (pkAssertion: PublicKeyCredential) => {
+    const credentialId = pkAssertion.id as string;
+    const credentialRawId = new Uint8Array(pkAssertion.rawId);
+    addLog(`Passkey authenticated: ${credentialId.slice(0, 16)}...`);
 
-    try {
-      const assertion = await navigator.credentials.get({
-        publicKey: {
-          challenge: crypto.getRandomValues(new Uint8Array(32)),
-          userVerification: 'required',
-          timeout: 60000,
-        },
-      });
+    // Switch to login screen so user sees progress
+    setScreen('login');
 
-      if (!assertion) throw new Error('No credential returned');
-      const pkAssertion = assertion as PublicKeyCredential;
-      const credentialId = pkAssertion.id as string;
-      const credentialRawId = new Uint8Array(pkAssertion.rawId);
-      addLog(`Passkey authenticated: ${credentialId.slice(0, 16)}...`);
+    let accountId: string | null = null;
+    const resp = pkAssertion.response as AuthenticatorAssertionResponse;
+    if (resp.userHandle && resp.userHandle.byteLength > 0) {
+      accountId = new TextDecoder().decode(resp.userHandle);
+      if (!accountId.startsWith('0u')) accountId = null;
+    }
 
-      // Switch to login screen so user sees progress
-      setScreen('login');
+    // Fallback: rawId derivation — new wallets ("0v…") are stateless
+    if (!accountId) {
+      const derived = deriveWalletIdFromRawId(credentialRawId, window.location.hostname);
+      try {
+        await accountBalance(derived);
+        accountId = derived;
+        addLog('RawId-derived wallet id — stateless login.');
+      } catch { /* not a 0v wallet — fall through */ }
+    }
 
-      // Recover wallet id from the userHandle. Only BACKUP credentials embed
-      // the 0u id — the primary passkey's userHandle is the wallet name from
-      // creation, so this lane never resolves the primary cross-device; it
-      // falls through to the credential map / saved state below.
-      let accountId: string | null = null;
-      const resp = pkAssertion.response as AuthenticatorAssertionResponse;
-      if (resp.userHandle && resp.userHandle.byteLength > 0) {
-        accountId = new TextDecoder().decode(resp.userHandle);
-        if (!accountId.startsWith('0u')) accountId = null;
+    // Fallback: credential mapping
+    if (!accountId) {
+      const mapped = lookupCredential(credentialId);
+      if (mapped) {
+        accountId = mapped.accountId;
+        addLog(`Restored from credential map: ${accountId}`);
       }
+    }
 
-      // Fallback: credential mapping
-      if (!accountId) {
-        const mapped = lookupCredential(credentialId);
-        if (mapped) {
-          accountId = mapped.accountId;
-          addLog(`Restored from credential map: ${accountId}`);
-        }
+    // Fallback: saved wallet state
+    if (!accountId) {
+      const saved = loadWalletState();
+      if (saved?.nearAccountId?.startsWith('0u') || saved?.nearAccountId?.startsWith('0v')) {
+        accountId = saved.nearAccountId;
       }
+    }
 
-      // Fallback: saved wallet state
-      if (!accountId) {
-        const saved = loadWalletState();
-        if (saved?.nearAccountId?.startsWith('0u')) {
-          accountId = saved.nearAccountId;
-        }
-      }
+    if (!accountId) {
+      addLog('New passkey detected. Enter your wallet id.');
+      setNeedAccountId(true);
+      setScreen('welcome');
+      pendingCred.current = { id: credentialId, rawIdBase64: uint8ToBase64(credentialRawId) };
+      setLoading(false);
+      return;
+    }
 
-      if (!accountId) {
-        addLog('New passkey detected. Enter your wallet id.');
-        setNeedAccountId(true);
-        setScreen('welcome');
-        pendingCred.current = { id: credentialId, rawIdBase64: uint8ToBase64(credentialRawId) };
-        setLoading(false);
-        return;
-      }
-
-      addLog(`Wallet: ${accountId}`);
+    addLog(`Wallet: ${accountId}`);
 
       // Verify the wallet exists on-chain and take the balance from the same
       // call — the old code checked existence, then fetched the balance again.
@@ -356,18 +356,37 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
       setNearBalance(balance);
       setScreen('dashboard');
+  }, [addLog]);
+
+  // ─── Login (NEP-667: passkey presence → restore deterministic wallet) ──
+  const handleLogin = useCallback(async () => {
+    setLoading(true);
+    setNeedAccountId(false);
+    addLog('Looking up passkeys...');
+
+    try {
+      const assertion = await navigator.credentials.get({
+        publicKey: {
+          challenge: crypto.getRandomValues(new Uint8Array(32)),
+          userVerification: 'required',
+          timeout: 60000,
+        },
+      });
+
+      if (!assertion) throw new Error('No credential returned');
+      await restoreFromAssertion(assertion as PublicKeyCredential);
     } catch (err: any) {
       addLog(`Login ERROR: ${err.message}`);
     } finally {
       setLoading(false);
     }
-  }, [addLog]);
+  }, [restoreFromAssertion, addLog]);
 
   // ─── Complete Login with Account ID (typed wallet id for an unknown passkey) ──
   const handleCompleteLogin = useCallback(async (loginAccountId: string) => {
     if (!loginAccountId || loginAccountId.length < 3) return;
-    if (!loginAccountId.startsWith('0u')) {
-      addLog('Not a NEP-667 wallet id (starts 0u…) — this app cannot manage that account.');
+    if (!loginAccountId.startsWith('0u') && !loginAccountId.startsWith('0v')) {
+      addLog('Not a NEP-667 wallet id (starts 0u… or 0v…) — this app cannot manage that account.');
       return;
     }
     setNeedAccountId(false);
@@ -1074,6 +1093,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     nearBalance,
     needAccountId,
     login: handleLogin,
+    restoreFromAssertion,
     completeLoginWithAccountId: handleCompleteLogin,
     createWallet: handleCreateWallet,
     sendEth: handleSendEth,

@@ -163,9 +163,8 @@ export function encodeStateInit(codeHash: Uint8Array, entries: Array<[Uint8Array
 
 const CROCKFORD = '0123456789abcdefghjkmnpqrstvwxyz';
 
-/** NEP-655 wallet id: "0u" + 52 crockford-b32 chars of sha3_256(state-init bytes). */
-export function deriveUniversalAccountId(stateInit: Uint8Array): string {
-  const digest = sha3_256(stateInit);
+/** 256-bit digest → 52 crockford-b32 chars (51×5 + 1: last symbol keeps the top bit). */
+function crockfordB32(digest: Uint8Array): string {
   const out: string[] = [];
   let acc = 0n, nbits = 0;
   for (const byte of digest) {
@@ -173,8 +172,32 @@ export function deriveUniversalAccountId(stateInit: Uint8Array): string {
     nbits += 8;
     while (nbits >= 5) { out.push(CROCKFORD[Number((acc >> BigInt(nbits - 5)) & 0x1fn)]); nbits -= 5; }
   }
-  out.push(CROCKFORD[Number((acc << 4n) & 0x1fn)]); // 256 bits = 51*5 + 1: last symbol keeps the top bit
-  return '0u' + out.join('');
+  out.push(CROCKFORD[Number((acc << 4n) & 0x1fn)]);
+  return out.join('');
+}
+
+/** NEP-655 wallet id: "0u" + 52 crockford-b32 chars of sha3_256(state-init bytes). */
+export function deriveUniversalAccountId(stateInit: Uint8Array): string {
+  return '0u' + crockfordB32(sha3_256(stateInit));
+}
+
+/**
+ * RawId-derived wallet id: "0v" + crockford-b32(sha3_256(rawId || rpId)).
+ *
+ * Unlike the NEP-655 state-init derivation, this is recomputable at login from
+ * the WebAuthn assertion ALONE — the credential rawId rides every assertion —
+ * so login needs no storage, no userHandle encoding, and no typed-id prompt,
+ * on any device the synced passkey reaches. The account id is just a name;
+ * the on-chain enrollment stays the authority (the contract verifies every
+ * owner request against the enrolled pubkey). The distinct `0v` prefix keeps
+ * legacy `0u` ids from ever parsing as rawId wallets.
+ */
+export function deriveWalletIdFromRawId(rawId: Uint8Array, rpId: string): string {
+  const rp = new TextEncoder().encode(rpId);
+  const input = new Uint8Array(rawId.length + rp.length);
+  input.set(rawId, 0);
+  input.set(rp, rawId.length);
+  return '0v' + crockfordB32(sha3_256(input));
 }
 
 export function sha256Bytes(...parts: Uint8Array[]): Uint8Array {
