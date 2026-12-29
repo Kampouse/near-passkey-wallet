@@ -32,7 +32,9 @@ export const RPC_URL = 'https://rpc.testnet.fastnear.com';
 export const ACCOUNT_SUFFIX =
   (NETWORK as string) === 'mainnet' ? 'near' : 'testnet';
 export const EXPLORER_URL = `https://explorer.${NETWORK}.near.org`;
-export const WALLET_CODE_HASH = '0bee6ea6945f0cb04081e509dc7bf0bfd2c49ba45e4f135b66c7cc342f5b2c99';
+/** Global contract hash — wallet v8 (adds __external_call, NEP-667 protocol 89).
+ *  v7 = 0bee6ea6… (owner/session lanes only; those wallets still spend via the pocket). */
+export const WALLET_CODE_HASH = 'a8f21f324047ecf9618eb75eeac290b7e3842b72051eb0724955a5eec5baaa59';
 export const REQUEST_VERSION = 1;
 
 // Agent policy limits — MUST match the enrollment built at wallet creation
@@ -606,4 +608,52 @@ export function lispSpendArgs(
     // The gas pocket reads this to route the function call at the wallet.
     wallet_id: walletId,
   };
+}
+
+// ─── npw-lisp e-lane (NEP-667 `__external_call`, protocol 89) ─────────────────
+
+/**
+ * External-call intent: the account-bound variant of the owner-lane intent.
+ * The wallet contract re-digests `npw-lisp-e:<n>:<to>:<amt>:<self>` — binding
+ * the wallet's own account id, so a payload captured for one wallet cannot be
+ * replayed against another (the v2 owner lane does not bind it).
+ */
+export function lispExternalIntent(nonce: bigint, to: string, amtYocto: string, walletId: string): string {
+  return `npw-lisp-e:${nonce}:${to}:${amtYocto}:${walletId}`;
+}
+
+/** Args for the lisp wallet's __external_call — same assertion packaging as the owner lane. */
+export function lispExternalSpendArgs(
+  walletId: string,
+  nonce: bigint,
+  to: string,
+  amtYocto: string,
+  assertion: LispSpendAssertion,
+): Record<string, string> {
+  const chal = lispChallenge(lispExternalIntent(nonce, to, amtYocto, walletId));
+  return {
+    nonce: nonce.toString(),
+    to,
+    amt: amtYocto,
+    auth: toBase64Url(assertion.authenticatorData),
+    cj: assertion.clientDataJSON,
+    chal: toBase64Url(chal),
+    sig: toHex(derSignatureToRaw(assertion.signature)),
+  };
+}
+
+/**
+ * Submit a lisp-wallet spend as a NEP-667 external call — straight to an RPC
+ * node, no gas pocket. The protocol refuses (and charges NOTHING) when the
+ * contract panics on invalid input; the wallet pays gas only for spends it
+ * accepted. NEVER retried: a timed-out call may still execute — replaying
+ * could double-spend.
+ */
+export async function submitLispExternalSpend(
+  walletId: string,
+  args: Record<string, string>,
+): Promise<string> {
+  const payload = new TextEncoder().encode(JSON.stringify(args));
+  const outcome = await sendExternalCall(walletId, payload);
+  return assertExecuted(outcome);
 }

@@ -7,6 +7,7 @@ import {
   compressSec1, requestChallenge, ownerPayload, sendExternalCall,
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   lispSpendIntent, lispChallenge, lispSpendArgs, lispNonce,
+  lispExternalIntent, lispExternalSpendArgs, submitLispExternalSpend,
   Role, NETWORK, WALLET_CODE_HASH, ACCOUNT_SUFFIX,
 } from '../lib/nep667.js';
 import {
@@ -660,7 +661,8 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
 
     // Replay guard: the contract demands exactly stored nonce + 1.
     const nonce = (await lispNonce(accountId)) + 1n;
-    const intent = lispSpendIntent(nonce, receiverId, amt);
+    // e-lane intent binds the WALLET's own account id (cross-wallet replay impossible).
+    const intent = lispExternalIntent(nonce, receiverId, amt, accountId);
     const challenge = lispChallenge(intent);
 
     uiLog('signing with your passkey (Face ID)…');
@@ -672,13 +674,25 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       throw e;
     }
 
-    // The gas pocket (bunker-do /submit-session) submits the call — the wallet
-    // account deliberately holds no access keys; the contract verifies the
-    // assertion inside the args.
-    addLog('Submitting owner-lane spend via pocket…');
-    const result = await submitViaRelay(JSON.stringify(lispSpendArgs(accountId, nonce, receiverId, amt, passkeySig)), accountId, 'w_execute_signed_wa');
-    addLog(`Transaction executed: ${result.tx_hash.slice(0, 18)}...`);
-    return { tx_hash: result.tx_hash };
+    // NEP-667 external call: straight to an RPC node — no gas pocket, no
+    // relayer. The wallet contract verifies the passkey and pays its own gas;
+    // a refused call (bad sig/nonce/challenge) charges it nothing.
+    addLog('Submitting as a NEP-667 external call — no relayer…');
+    let txHash: string;
+    try {
+      txHash = await submitLispExternalSpend(accountId, lispExternalSpendArgs(accountId, nonce, receiverId, amt, passkeySig));
+    } catch (e) {
+      // Wallets still pinned to the v7 global contract have no __external_call.
+      // Fall back to the pocket lane with the v2 (unbound) intent packaging.
+      addLog(`external call refused (${String(e).slice(0, 90)}) — falling back to pocket submission…`);
+      const fallbackIntent = lispSpendIntent(nonce, receiverId, amt);
+      const fallbackChallenge = lispChallenge(fallbackIntent);
+      const fallbackSig = await signWithPasskey(wallet.credentialRawIdUint8, fallbackChallenge);
+      const result = await submitViaRelay(JSON.stringify(lispSpendArgs(accountId, nonce, receiverId, amt, fallbackSig)), accountId, 'w_execute_signed_wa');
+      txHash = result.tx_hash;
+    }
+    addLog(`Transaction executed: ${txHash.slice(0, 18)}...`);
+    return { tx_hash: txHash };
   }, [wallet, addLog]);
 
   // ─── Derive Solana Address ──
