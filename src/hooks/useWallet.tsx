@@ -8,7 +8,7 @@ import {
   compressSec1, requestChallenge, ownerPayload, agentPayloadWebCrypto, sendExternalCall,
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   TxRefused,
-  Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST,
+  Role, NETWORK, WALLET_CODE_HASH, AGENT_DEPOSIT_CAP, AGENT_GAS_CAP, AGENT_ALLOWLIST, ACCOUNT_SUFFIX,
 } from '../lib/nep667.js';
 import {
   createPasskey,
@@ -229,6 +229,9 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       // storage. stateInit still provisions the contract (enrollment + code hash).
       const walletId = deriveWalletIdFromRawId(passkey.rawId, rpId);
       addLog(`Wallet id: ${walletId}`);
+      // Chain account = "<bare>.<suffix>"; the provision POST keeps the bare id
+      // (the server re-derives bare for the match), everything local uses full.
+      const fullId = `${walletId}.${ACCOUNT_SUFFIX}`;
 
       // Step 4: provision on-chain via the relay's funded pocket
       addLog('Provisioning wallet on-chain (create + fund)...');
@@ -236,10 +239,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       addLog(`Provisioned! fund tx: ${String(prov.fund_tx).slice(0, 18)}...`);
 
       // Step 5: persist agent key under the wallet id
-      await saveSessionKey('agent', agentKp, walletId);
+      await saveSessionKey('agent', agentKp, fullId);
 
       const walletState: WalletState = {
-        nearAccountId: walletId,
+        nearAccountId: fullId,
         ethAddress: '',
         credentialId: passkey.id,
         credentialRawId: uint8ToBase64(passkey.rawId),
@@ -249,12 +252,12 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       };
       setWallet(walletState);
       saveWalletState(walletState);
-      saveCredentialMapping(passkey.id, walletId, uint8ToBase64(passkey.rawId));
+      saveCredentialMapping(passkey.id, fullId, uint8ToBase64(passkey.rawId));
       addLog('Wallet saved!');
 
       // Fresh fetch with the new id — refreshBalance still closes over the
       // pre-setWallet render here and would fetch nothing.
-      await accountBalance(walletId)
+      await accountBalance(fullId)
         .then(b => setNearBalance(b))
         .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
       addLog('Wallet ready!');
@@ -293,12 +296,14 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       if (!accountId.startsWith('0u')) accountId = null;
     }
 
-    // Fallback: rawId derivation — new wallets ("0v…") are stateless
+    // Fallback: rawId derivation — new wallets ("0v…") are stateless.
+    // Chain account = "<derived>.<suffix>" (bare id is not registrable on testnet).
     if (!accountId) {
       const derived = deriveWalletIdFromRawId(credentialRawId, window.location.hostname);
       try {
-        await accountBalance(derived);
-        accountId = derived;
+        const fullId = `${derived}.${ACCOUNT_SUFFIX}`;
+        await accountBalance(fullId);
+        accountId = fullId;
         addLog('RawId-derived wallet id — stateless login.');
       } catch { /* not a 0v wallet — fall through */ }
     }
@@ -392,26 +397,31 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   // ─── Complete Login with Account ID (typed wallet id for an unknown passkey) ──
   const handleCompleteLogin = useCallback(async (loginAccountId: string) => {
     if (!loginAccountId || loginAccountId.length < 3) return;
-    if (!loginAccountId.startsWith('0u') && !loginAccountId.startsWith('0v')) {
+    // Accept bare 0u…/0v… ids — chain account is "<id>.<suffix>".
+    let typed = loginAccountId.trim();
+    if ((typed.startsWith('0u') || typed.startsWith('0v')) && !typed.includes('.')) {
+      typed = `${typed}.${ACCOUNT_SUFFIX}`;
+    }
+    if (!typed.startsWith('0u') && !typed.startsWith('0v')) {
       addLog('Not a NEP-667 wallet id (starts 0u… or 0v…) — this app cannot manage that account.');
       return;
     }
     setNeedAccountId(false);
     setLoading(true);
     setScreen('login');
-    addLog(`Connecting to ${loginAccountId}...`);
+    addLog(`Connecting to ${typed}...`);
     try {
-      await accountBalance(loginAccountId);
+      await accountBalance(typed);
       addLog('Wallet verified on-chain');
 
       // Save credential mapping
       if (pendingCred.current) {
-        saveCredentialMapping(pendingCred.current.id, loginAccountId, pendingCred.current.rawIdBase64);
+        saveCredentialMapping(pendingCred.current.id, typed, pendingCred.current.rawIdBase64);
         addLog('Credential mapped — next login will be instant.');
       }
 
       const walletState: WalletState = {
-        nearAccountId: loginAccountId,
+        nearAccountId: typed,
         ethAddress: '',
         credentialId: pendingCred.current?.id || '',
         credentialRawId: pendingCred.current?.rawIdBase64 || '',
@@ -423,7 +433,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       saveWalletState(walletState);
       // Fresh balance with the new id in hand — refreshBalance still closes over
       // the old wallet state here and would fetch nothing.
-      await accountBalance(loginAccountId)
+      await accountBalance(typed)
         .then(b => setNearBalance(b))
         .catch((err: any) => addLog(`NEAR balance failed: ${err.message}`));
       setScreen('dashboard');
