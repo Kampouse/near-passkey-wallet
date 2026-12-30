@@ -138,12 +138,21 @@ export const NamingScreen: React.FC = () => {
           <Button
             disabled={!canCreate}
             loading={wallet.loading}
-            onClick={() => wallet.createWallet(name, 'sub')}
+            onClick={() => wallet.createWallet(name, 'universal')}
             style={{ flex: 2 }}
           >
-            Create with FaceID
+            Create server-free
           </Button>
         </div>
+        <Button
+          variant="secondary"
+          disabled={!canCreate}
+          loading={wallet.loading}
+          onClick={() => wallet.createWallet(name, 'sub')}
+          fullWidth
+        >
+          Named wallet ({previewId}) — needs the mint service
+        </Button>
 
         {/* Log Panel */}
         <LogPanel logs={wallet.log} />

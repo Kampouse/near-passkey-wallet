@@ -8,6 +8,7 @@ import {
   assertExecuted, nextNonce, expiryHeight, accountBalance, provisionWallet, viewJson,
   lispSpendIntent, lispChallenge, lispSpendArgs, lispNonce,
   lispExternalIntent, lispExternalSpendArgs, submitLispExternalSpend,
+  lispUniversalProfile, walletInstallState, submitUniversalLispSpend, fromBase64, toBase64,
   RpcRefusal,
   Role, NETWORK, WALLET_CODE_HASH, ACCOUNT_SUFFIX,
 } from '../lib/nep667.js';
@@ -66,7 +67,7 @@ interface WalletContextValue {
   login: () => Promise<void>;
   restoreFromAssertion: (assertion: PublicKeyCredential) => Promise<void>;
   completeLoginWithAccountId: (accountId: string) => Promise<void>;
-  createWallet: (name: string, accountType: 'root' | 'sub') => Promise<void>;
+  createWallet: (name: string, accountType: 'root' | 'sub' | 'universal') => Promise<void>;
   sendEth: (to: string, amount: string) => Promise<void>;
   sendSol: (to: string, amount: string) => Promise<void>;
   sendNear: (receiverId: string, amountYocto: string) => Promise<void>;
@@ -190,9 +191,9 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
   }, [wallet?.nearAccountId, addLog]);
 
-  // ─── Create Wallet (NEP-667: passkey owner + browser agent key + relay provision) ──
-  const handleCreateWallet = useCallback(async (walletName: string, accountType: 'root' | 'sub') => {
-    void accountType; // NEP-667 wallets are deterministic — no root/sub naming choice
+  // ─── Create Wallet (passkey owner + browser agent key; NEP-655 universal or
+  //     NEP-667 named lane) ──
+  const handleCreateWallet = useCallback(async (walletName: string, accountType: 'root' | 'sub' | 'universal') => {
     if (!walletName || walletName.length < 2) return;
     setScreen('creating');
     setLoading(true);
@@ -209,12 +210,43 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const agentKp = await generateSessionKeyPair();
       addLog(`Agent key: ${agentKp.publicKey.slice(0, 24)}...`);
 
-      // Step 3: owner key + wallet id. NAMED wallets are the product:
-// "<name>.testnet", minted faucet-free via the registrar contract. The name
-// rides the credential's userHandle (createPasskey embeds it), so login
-// recovers it on any device — no storage, no typed-id prompt.
+      // Step 3: owner key + wallet id.
       const ownerSec1 = compressSec1(passkey.publicKey.raw);
       const rpId = window.location.hostname;
+
+      // NEP-655 UNIVERSAL lane — server-free creation. The wallet id is
+      // derived from the passkey itself (state init → sha3_256), so nobody has
+      // to mint anything: the wallet "exists" deterministically the moment the
+      // passkey does, and the FIRST SEND installs it on-chain. The smart
+      // contract effectively creates the wallet — no provision service at all.
+      if (accountType === 'universal') {
+        const { stateInit, accountId } = lispUniversalProfile(ownerSec1);
+        addLog(`Wallet id: ${accountId}`);
+        addLog('Deterministic wallet — derived from your passkey, no server, no mint.');
+
+        await saveSessionKey('agent', agentKp, accountId);
+        const walletState: WalletState = {
+          nearAccountId: accountId,
+          ethAddress: '',
+          credentialId: passkey.id,
+          credentialRawId: uint8ToBase64(passkey.rawId),
+          credentialRawIdUint8: passkey.rawId,
+          derivedKey: '',
+          path: 'nep667',
+          universalStateInit: toBase64(stateInit),
+        };
+        setWallet(walletState);
+        saveWalletState(walletState);
+        saveCredentialMapping(passkey.id, accountId, uint8ToBase64(passkey.rawId));
+        addLog('Wallet saved! Send 0.05 N to it from anywhere to activate — your first send installs it automatically.');
+        setScreen('dashboard');
+        return;
+      }
+
+      // NAMED lane: "<name>.testnet", minted faucet-free via the registrar
+      // contract by the funded pocket. The name rides the credential's
+      // userHandle (createPasskey embeds it), so login recovers it on any
+      // device — no storage, no typed-id prompt.
       const fullId = `${walletName}.${ACCOUNT_SUFFIX}`;
       addLog(`Wallet id: ${fullId}`);
 
@@ -663,8 +695,17 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     }
     const amt = String(transfer.params?.amount || transfer.amount || transfer.deposit || '0');
 
-    // Replay guard: the contract demands exactly stored nonce + 1.
-    const nonce = (await lispNonce(accountId)) + 1n;
+    // Replay guard: the contract demands exactly stored nonce + 1. Universal
+    // wallets (NEP-655) that are not yet installed have NO contract — their
+    // nonce is the state-init default 0, so the first spend uses nonce 1 and
+    // the same receipt installs the wallet (code + keys) before running it.
+    const universalStateInit = wallet.universalStateInit
+      ? fromBase64(wallet.universalStateInit)
+      : null;
+    const install = universalStateInit
+      ? await walletInstallState(accountId)
+      : ({ kind: 'initialized' } as const);
+    const nonce = install.kind === 'uninitialized' ? 1n : (await lispNonce(accountId)) + 1n;
     // e-lane intent binds the WALLET's own account id (cross-wallet replay impossible).
     const intent = lispExternalIntent(nonce, receiverId, amt, accountId);
     const challenge = lispChallenge(intent);
@@ -684,8 +725,24 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     addLog('Submitting as a NEP-667 external call — no relayer…');
     let txHash: string;
     try {
-      txHash = await submitLispExternalSpend(accountId, lispExternalSpendArgs(accountId, nonce, receiverId, amt, passkeySig));
+      if (install.kind === 'uninitialized' && universalStateInit) {
+        // First send on an uninitialized universal wallet: the same external
+        // call installs the wallet (state init) AND runs the verified spend.
+        // ContractNotFound on the plain form proves nothing executed — safe
+        // to resubmit with the install attached (no double-spend).
+        addLog('First send — installing the wallet on-chain (state init)…');
+        txHash = await submitUniversalLispSpend(accountId, lispExternalSpendArgs(accountId, nonce, receiverId, amt, passkeySig), universalStateInit);
+      } else {
+        txHash = await submitLispExternalSpend(accountId, lispExternalSpendArgs(accountId, nonce, receiverId, amt, passkeySig));
+      }
     } catch (e) {
+      const msg = String(e);
+      if (universalStateInit && /no contract|ContractNotFound|MethodNotFound|has no contract/i.test(msg)) {
+        // Probed 'unknown' (rate-limited) but the wallet is really uninstalled —
+        // the failed call charged nothing and changed nothing, so install + spend now.
+        addLog('Wallet not installed yet — retrying with state init…');
+        txHash = await submitUniversalLispSpend(accountId, lispExternalSpendArgs(accountId, nonce, receiverId, amt, passkeySig), universalStateInit);
+      } else {
       // Wallets still pinned to the v7 global contract have no __external_call.
       // Fall back to the pocket lane with the v2 (unbound) intent packaging.
       addLog(`external call refused (${String(e).slice(0, 90)}) — falling back to pocket submission…`);
@@ -694,6 +751,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const fallbackSig = await signWithPasskey(wallet.credentialRawIdUint8, fallbackChallenge);
       const result = await submitViaRelay(JSON.stringify(lispSpendArgs(accountId, nonce, receiverId, amt, fallbackSig)), accountId, 'w_execute_signed_wa');
       txHash = result.tx_hash;
+      }
     }
     addLog(`Transaction executed: ${txHash.slice(0, 18)}...`);
     return { tx_hash: txHash };

@@ -7,6 +7,8 @@ export interface WalletState {
   derivedKey: string;
   path: string;
   activeSessionKeyId?: string;
+  /** NEP-655 universal wallets: b64 state-init bytes — first send installs the wallet. */
+  universalStateInit?: string;
 }
 
 export interface PasskeyCredential {

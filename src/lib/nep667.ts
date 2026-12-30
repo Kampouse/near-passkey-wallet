@@ -663,3 +663,75 @@ export async function submitLispExternalSpend(
   const outcome = await sendExternalCall(walletId, payload);
   return assertExecuted(outcome);
 }
+
+// ─── NEP-655 universal wallet (server-free creation) ──────────────────────────
+
+const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+
+function toBase58(u8: Uint8Array): string {
+  let n = 0n;
+  for (const b of u8) n = (n << 8n) | BigInt(b);
+  let s = '';
+  while (n > 0n) { s = B58[Number(n % 58n)] + s; n /= 58n; }
+  let i = 0;
+  for (; i < u8.length && u8[i] === 0; i++) s = '1' + s;
+  return s;
+}
+
+/**
+ * Canonical state-init profile for a LISP wallet: v8 global code ref plus the
+ * two storage entries w_init's fresh path writes (`w:pk`, `w:pk33`). Every
+ * other key the contract touches (`w:nonce`, `sp:total`, session keys) is read
+ * through empty/zero defaults, so a wallet initialized from this state behaves
+ * exactly like a provisioned one — but nobody had to exist to mint it.
+ */
+export function lispUniversalProfile(ownerPk33: Uint8Array): { stateInit: Uint8Array; accountId: string } {
+  const t = new TextEncoder();
+  const pkStr = 'p256:' + toBase58(ownerPk33);
+  const codeHash = fromHexStr(WALLET_CODE_HASH);
+  const stateInit = encodeStateInit(codeHash, [
+    [t.encode('w:pk'), t.encode(pkStr)],
+    [t.encode('w:pk33'), t.encode(toHex(ownerPk33))],
+  ]);
+  return { stateInit, accountId: deriveUniversalAccountId(stateInit) };
+}
+
+/** hex string → bytes (the code hash lives as a hex string in constants). */
+function fromHexStr(hexStr: string): Uint8Array {
+  return new Uint8Array((hexStr.match(/../g) ?? []).map((h) => parseInt(h, 16)));
+}
+
+/** Result of probing how a wallet account stands on-chain. */
+export type WalletInstall =
+  | { kind: 'initialized' }   // contract installed — spend normally
+  | { kind: 'uninitialized' } // account exists (or not yet) — first send carries stateInit
+  | { kind: 'unknown' };      // RPC rate-limited — decide nothing, ask again later
+
+/** Does the wallet still need its state-init install on first send? A codeless
+ *  account answers call_function with MethodNotFound/AccountHasNoContract;
+ *  rate limits throw RpcRefusal and must NOT be read as "uninitialized". */
+export async function walletInstallState(walletId: string): Promise<WalletInstall> {
+  try {
+    await viewJson(walletId, 'w_nonce');
+    return { kind: 'initialized' };
+  } catch (e) {
+    if (e instanceof RpcRefusal) {
+      const m = /no contract|MethodNotFound|has no contract|ContractNotFound|method not found/i.test(String(e.message));
+      if (m) return { kind: 'uninitialized' };
+      return { kind: 'unknown' };
+    }
+    const m = /no contract|MethodNotFound|has no contract|ContractNotFound|method not found/i.test(String((e as Error)?.message ?? e));
+    return m ? { kind: 'uninitialized' } : { kind: 'unknown' };
+  }
+}
+
+/** Submit a spend that installs the wallet on first call (state_init carried). */
+export async function submitUniversalLispSpend(
+  walletId: string,
+  args: Record<string, string>,
+  stateInit: Uint8Array,
+): Promise<string> {
+  const payload = new TextEncoder().encode(JSON.stringify(args));
+  const outcome = await sendExternalCall(walletId, payload, stateInit);
+  return assertExecuted(outcome);
+}
