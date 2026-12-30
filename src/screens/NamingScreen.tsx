@@ -141,7 +141,7 @@ export const NamingScreen: React.FC = () => {
             onClick={() => wallet.createWallet(name, 'sub')}
             style={{ flex: 2 }}
           >
-            Create {previewId}
+            Create wallet
           </Button>
         </div>
         <Button
